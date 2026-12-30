@@ -5,6 +5,14 @@ use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
 
 const NAMES: [(&str, &str); 5] = [("procs", "Procesy"), ("perf", "Wydajność"), ("history", "Historia"), ("net", "Połączenia"), ("files", "Pliki")];
 
+const ART: [&[&str]; 5] = [
+    &["############", "#..........#", "#.##.#####.#", "#..........#", "#.##.####..#", "#..........#", "#.##.#####.#", "#..........#", "#.##.###...#", "#..........#", "############"],
+    &["............", "..........##", "..........##", "......##..##", "......##..##", "..##..##..##", "..##..##..##", "##.##.##..##", "##.##.##..##", "............", "############"],
+    &["...######...", "..#......#..", ".#...##...#.", "#....##....#", "#....##....#", "#....#####.#", "#....#####.#", "#..........#", ".#........#.", "..#......#..", "...######..."],
+    &["...######...", "...#....#...", "...######...", ".....##.....", ".##########.", ".#...##...#.", ".#...##...#.", "####.##.####", "#..#.##.#..#", "####.##.####"],
+    &["............", "#####.......", "#...######..", "#.........#.", "#.........#.", "#.........#.", "#.........#.", "#.........#.", "###########.", "............"],
+];
+
 fn autostart() -> std::path::PathBuf { glib::user_config_dir().join("autostart/pixel-tasks-record.desktop") }
 /// Records usage without a window until the session ends or the setting is switched off.
 fn record() {
@@ -28,7 +36,7 @@ fn set_record(on: bool) -> std::io::Result<()> {
     std::process::Command::new(exe).arg("record").spawn().map(|_| ())
 }
 
-struct App { root: gtk::Box, tabs: gtk::Box, stack: gtk::Stack, procs: Rc<procs::Page>, perf: pages::Performance, history: Rc<pages::History>, net: Rc<pages::Connections>, files: Rc<pages::Files>, sampler: RefCell<sample::Sampler>, lock: RefCell<Option<history::Lock>>, saved: Cell<u64> }
+struct App { root: gtk::Box, tabs: gtk::Box, strip: pages::Strip, stack: gtk::Stack, procs: Rc<procs::Page>, perf: pages::Performance, history: Rc<pages::History>, net: Rc<pages::Connections>, files: Rc<pages::Files>, sampler: RefCell<sample::Sampler>, lock: RefCell<Option<history::Lock>>, saved: Cell<u64> }
 impl App {
     fn new() -> Rc<App> {
         let switch = gtk::CheckButton::with_label("Zapisuj też w tle");
@@ -38,15 +46,27 @@ impl App {
         let stack = gtk::Stack::new();
         let me: Rc<RefCell<std::rc::Weak<App>>> = Default::default();
         let w = me.clone();
-        let tabs = ui::choice(&NAMES.map(|n| n.1), 0, move |i| if let Some(a) = w.borrow().upgrade() { a.stack.set_visible_child_name(NAMES[i].0); a.opened() });
-        let a = Rc::new(App { root: ui::column(0), tabs, stack: stack.clone(), procs: procs::Page::new(), perf: pages::Performance::new(), history: pages::History::new(switch.upcast()), net: pages::Connections::new(), files: pages::Files::new(), sampler: Default::default(), lock: Default::default(), saved: Cell::new(0) });
+        let tabs = ui::choice(&NAMES.map(|_| ""), 0, move |i| if let Some(a) = w.borrow().upgrade() { a.stack.set_visible_child_name(NAMES[i].0); a.opened() });
+        tabs.set_orientation(gtk::Orientation::Vertical);
+        tabs.set_spacing(2);
+        tabs.style_context().add_class("side");
+        for (b, (n, art)) in tabs.children().iter().zip(NAMES.map(|n| n.1).into_iter().zip(ART)) {
+            let Some(b) = b.downcast_ref::<gtk::RadioButton>() else { continue };
+            if let Some(c) = b.child() { b.remove(&c) }
+            let r = ui::row(12);
+            r.add(&ui::glyph(art)); r.add(&ui::label(n, ""));
+            b.add(&r);
+        }
+        let t = tabs.clone();
+        let strip = pages::Strip::new(move || if let Some(b) = t.children()[1].downcast_ref::<gtk::RadioButton>() { b.set_active(true) });
+        let a = Rc::new(App { root: ui::row(0), tabs, strip, stack: stack.clone(), procs: procs::Page::new(), perf: pages::Performance::new(), history: pages::History::new(switch.upcast()), net: pages::Connections::new(), files: pages::Files::new(), sampler: Default::default(), lock: Default::default(), saved: Cell::new(0) });
         me.replace(Rc::downgrade(&a));
         let pages: [&gtk::Widget; 5] = [a.procs.root.upcast_ref(), a.perf.root.upcast_ref(), a.history.root.upcast_ref(), a.net.root.upcast_ref(), a.files.root.upcast_ref()];
         for (w, (id, _)) in pages.iter().zip(NAMES) { stack.add_named(*w, id); w.show_all() }
-        let bar = ui::row(4);
-        bar.style_context().add_class("bar");
-        bar.add(&a.tabs);
-        a.root.add(&bar);
+        a.procs.root.pack_start(&a.strip.root, false, false, 0);
+        a.procs.root.reorder_child(&a.strip.root, 0);
+        a.strip.root.show_all();
+        a.root.add(&a.tabs);
         a.root.add(&stack);
         a
     }
@@ -55,6 +75,7 @@ impl App {
     fn tick(&self) {
         let (m, p) = self.sampler.borrow_mut().sample();
         self.perf.update(&m);
+        self.strip.update(&m);
         let now = history::now();
         if now >= self.saved.get() + history::EVERY {
             let first = self.saved.replace(now) == 0; // rates need two samples
@@ -69,7 +90,7 @@ impl App {
 fn open(app: &gtk::Application) {
     if let Some(w) = app.active_window() { return w.present() }
     let a = App::new();
-    let w = gtk::ApplicationWindow::builder().application(app).title("Menedżer zadań").icon_name("pixel-tasks").default_width(1080).default_height(720).build();
+    let w = gtk::ApplicationWindow::builder().application(app).title("Menedżer zadań").icon_name("pixel-tasks").default_width(1120).default_height(740).build();
     ui::style(&w);
     w.add(&a.root);
     let b = a.clone();
@@ -97,7 +118,7 @@ fn shot(args: &[String]) {
     for _ in 0..12 { a.tick(); std::thread::sleep(Duration::from_millis(250)) }
     a.opened();
     if let Some(p) = args.get(2) { if args[0] == "files" { a.files.look(p.into()) } }
-    ui::snapshot(&a.root, 1080, 720, &args[1]);
+    ui::snapshot(&a.root, 1120, 740, &args[1]);
 }
 
 fn main() -> glib::ExitCode {

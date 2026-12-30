@@ -100,7 +100,7 @@ pub fn rows(procs: &[Proc], mode: usize, find: &str, c: &Context) -> Vec<Row> {
         g.0.ids.push(p.id());
         g.1.push(p);
     }
-    let mut out: Vec<Row> = (0..3).map(|i| Row { key: -1 - i as i64, icon: ["computer", "applications-system", "preferences-system"][i].into(), ..Default::default() }).collect();
+    let mut out: Vec<Row> = (0..3).map(|i| Row { key: -1 - i as i64, ..Default::default() }).collect();
     let mut count = [0; 3];
     for ((s, _), (mut g, members)) in groups {
         count[s] += 1;
@@ -128,32 +128,32 @@ impl Page {
         let store = gtk::TreeStore::new(&TYPES);
         let view = gtk::TreeView::builder().model(&store).enable_search(false).build();
         view.selection().set_mode(gtk::SelectionMode::Multiple);
-        let heads = ["", "", "Nazwa", "PID", "Użytkownik", "CPU", "Pamięć", "Dysk", "GPU", "Stan"];
-        for (i, head) in heads.iter().enumerate().skip(2) {
-            let col = gtk::TreeViewColumn::builder().title(*head).resizable(true).sort_column_id(i as i32).build();
-            let cell = gtk::CellRendererText::new();
+        for (i, head) in [(2, "Nazwa"), (5, "Procesor"), (6, "Pamięć"), (7, "Dysk"), (8, "Grafika"), (3, "PID"), (4, "Użytkownik"), (9, "Stan")] {
+            let col = gtk::TreeViewColumn::builder().title(head).resizable(true).sort_column_id(i).build();
+            let cell = gtk::CellRendererText::builder().ypad(5).xpad(6).build();
             if i == 2 {
                 let pic = gtk::CellRendererPixbuf::builder().stock_size(3).build();
                 gtk::prelude::CellLayoutExt::pack_start(&col, &pic, false);
-                gtk::prelude::TreeViewColumnExt::set_cell_data_func(&col, &pic, Some(Box::new(|_, cell, m, it| cell.set_property("gicon", m.value(it, 1).get::<String>().ok().and_then(|s| gio::Icon::for_string(&s).ok())))));
+                gtk::prelude::TreeViewColumnExt::set_cell_data_func(&col, &pic, Some(Box::new(|_, cell, m, it| cell.set_property("gicon", m.value(it, 1).get::<String>().ok().filter(|s| !s.is_empty()).and_then(|s| gio::Icon::for_string(&s).ok())))));
                 cell.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 col.set_expand(true);
-                col.set_min_width(240);
+                col.set_min_width(220);
             }
             gtk::prelude::CellLayoutExt::pack_start(&col, &cell, true);
-            if matches!(i, 5..=8) { cell.set_xalign(1.); col.set_alignment(1.); col.set_min_width(94) }
+            if matches!(i, 3 | 5..=8) { cell.set_xalign(1.); col.set_alignment(1.); col.set_min_width(if i == 3 { 76 } else { 96 }) }
             gtk::prelude::TreeViewColumnExt::set_cell_data_func(&col, &cell, Some(Box::new(move |_, cell, m, it| {
                 let num = |c: i32| m.value(it, c).get::<f64>().unwrap_or(0.);
                 let top = m.value(it, 0).get::<i64>().is_ok_and(|k| (-3..0).contains(&k));
                 let (text, heat) = match i {
                     3 => (match m.value(it, 3).get::<i32>() { Ok(p) if p > 0 => p.to_string(), _ => String::new() }, 0),
-                    5 | 8 => { let v = num(i as i32); (if v < 0.05 { "0 %".into() } else { format!("{v:.1} %").replace('.', ",") }, if v < 0.05 { -1 } else { (v >= 5.) as i32 + (v >= 25.) as i32 }) }
-                    6 => { let v = m.value(it, 6).get::<u64>().unwrap_or(0); (bytes(v as f64), if v == 0 { -1 } else { (v > 500 << 20) as i32 + (v > 2 << 30) as i32 }) }
-                    7 => { let v = num(7); (if v < 1. { "0".into() } else { bytes(v) + "/s" }, if v < 1. { -1 } else { (v > 1e6) as i32 + (v > 2e7) as i32 }) }
-                    _ => (m.value(it, i as i32).get::<String>().unwrap_or_default(), 0),
+                    5 | 8 => { let v = num(i); (if v < 0.05 { "–".into() } else { format!("{v:.1} %").replace('.', ",") }, if v < 0.05 { -1 } else { (v >= 1.) as i32 + (v >= 8.) as i32 + (v >= 25.) as i32 }) }
+                    6 => { let v = m.value(it, 6).get::<u64>().unwrap_or(0); (bytes(v as f64), if v < 1 << 20 { -1 } else { (v > 100 << 20) as i32 + (v > 500 << 20) as i32 + (v > 2 << 30) as i32 }) }
+                    7 => { let v = num(7); (if v < 1. { "–".into() } else { bytes(v) + "/s" }, if v < 1. { -1 } else { (v > 1e5) as i32 + (v > 1e6) as i32 + (v > 2e7) as i32 }) }
+                    _ => (m.value(it, i).get::<String>().unwrap_or_default(), if i == 4 { -1 } else { 0 }),
                 };
                 cell.set_property("text", text);
-                cell.set_property("foreground", if top { "#bd94d1" } else { ["#6d5a99", "#f4ebde", "#ffbe5c", "#f0967c"][(heat + 1) as usize] });
+                cell.set_property("foreground", if top { "#bd94d1" } else { ["#6d5a99", "#f4ebde", "#f4ebde", "#ffe6a0", "#ffffff"][(heat + 1) as usize] });
+                cell.set_property("cell-background", if top || heat < 1 { None } else { Some(["#2a2050", "#53316a", "#a0503f"][(heat - 1) as usize]) });
                 cell.set_property("weight", if top { 700 } else { 400 });
             })));
             view.append_column(&col);
@@ -180,7 +180,7 @@ impl Page {
         let root = ui::column(0);
         let bar = ui::row(8);
         bar.style_context().add_class("bar");
-        let search = gtk::SearchEntry::builder().placeholder_text("Szukaj: nazwa, PID, użytkownik").width_chars(32).build();
+        let search = gtk::SearchEntry::builder().placeholder_text("Szukaj nazwy, PID…").width_chars(26).build();
         let end = gtk::Button::builder().label("Zakończ").sensitive(false).build();
         end.style_context().add_class("danger");
         let note = ui::label("", "hint");
@@ -229,7 +229,7 @@ impl Page {
     fn fill(&self) {
         let procs = self.procs.borrow();
         let want = rows(&procs, self.mode.get(), &self.search.text(), &self.ctx.borrow());
-        self.note.set_text(&format!("{} procesów", procs.len()));
+        self.note.set_text(&count_text(procs.len()));
         let keys: HashMap<i64, i64> = want.iter().map(|r| (r.key, r.parent)).collect();
         // removing a row removes everything below it
         let mut gone: HashSet<i64> = self.shown.borrow().iter().filter(|(k, (_, r))| keys.get(k) != Some(&r.parent)).map(|(k, _)| *k).collect();
@@ -339,6 +339,7 @@ impl Page {
     }
 }
 
+fn count_text(n: usize) -> String { format!("{n} {}", match (n, n % 10, n % 100) { (1, ..) => "proces", (_, 2..=4, x) if !(12..=14).contains(&x) => "procesy", _ => "procesów" }) }
 fn admin_kill(on: &impl IsA<gtk::Widget>, left: &[i32], sig: i32) {
     if !left.is_empty() { ui::as_admin(on, ["kill".into(), format!("-{sig}"), "--".into()].into_iter().chain(left.iter().map(|p| p.to_string())).collect()) }
 }
@@ -405,6 +406,7 @@ mod tests {
             for x in &r { assert!(seen.contains(&x.parent), "{x:?}"); assert!(seen.insert(x.key), "{x:?}") }
         }
     }
+    #[test] fn plurals() { assert_eq!([1, 3, 5, 12, 22, 112].map(count_text), ["1 proces", "3 procesy", "5 procesów", "12 procesów", "22 procesy", "112 procesów"]) }
     #[test] fn tree_survives_loops() { assert!(rows(&[p(5, 6, "a", 0, 0.), p(6, 5, "b", 0, 0.)], 1, "", &ctx()).is_empty()) }
     /// Random processes come, go, move and change; the shown tree must match and a selected row must stay selected.
     #[test] fn view() {

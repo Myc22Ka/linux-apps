@@ -5,56 +5,94 @@ use std::{cell::{Cell, RefCell}, path::PathBuf, rc::Rc};
 
 fn num(v: f64) -> String { format!("{v:.1}").replace('.', ",") }
 
-struct Card { value: gtk::Label, info: gtk::Label, graph: Graph }
-fn card(grid: &gtk::Grid, x: i32, y: i32, title: &str, max: Option<f64>) -> Card {
-    let b = ui::column(6);
-    b.style_context().add_class("card");
+struct Card { root: gtk::Box, value: gtk::Label, info: gtk::Label, graph: Graph }
+fn card(title: &str, max: Option<f64>) -> Card {
+    let c = Card { root: ui::column(8), value: ui::label("", "value"), info: ui::label("", "hint"), graph: Graph::new(90, max, 6.) };
+    c.root.style_context().add_class("card");
     let top = ui::row(8);
-    let c = Card { value: ui::label("", "value"), info: ui::label("", "hint"), graph: Graph::new(96, max, 6.) };
     top.add(&ui::label(title, "section"));
     top.pack_end(&c.value, false, false, 0);
     c.info.set_line_wrap(true);
-    b.add(&top); b.add(&c.graph.area); b.add(&c.info);
-    grid.attach(&b, x, y, 1, 1);
+    c.root.add(&top); c.root.add(&c.graph.area); c.root.add(&c.info);
     c
 }
 
-pub struct Performance { pub root: gtk::ScrolledWindow, cpu: Card, mem: Card, disk: Card, net: Card, gpu: Card, sensors: gtk::Label, cores: gtk::FlowBox, bars: RefCell<Vec<(gtk::Label, Graph)>> }
-impl Performance {
-    pub fn new() -> Performance {
-        let g = gtk::Grid::builder().column_homogeneous(true).row_spacing(10).column_spacing(10).border_width(10).build();
-        let (cpu, mem) = (card(&g, 0, 0, "Procesor", Some(100.)), card(&g, 1, 0, "Pamięć", Some(100.)));
-        let boxed = |title: &str, w: &gtk::Widget| { let b = ui::column(6); b.style_context().add_class("card"); b.add(&ui::label(title, "section")); b.add(w); b };
-        let cores = gtk::FlowBox::builder().homogeneous(true).min_children_per_line(4).max_children_per_line(8).selection_mode(gtk::SelectionMode::None).column_spacing(6).row_spacing(6).build();
-        g.attach(&boxed("Rdzenie", cores.upcast_ref()), 0, 1, 2, 1);
-        let (disk, net, gpu) = (card(&g, 0, 2, "Dysk", None), card(&g, 1, 2, "Sieć", None), card(&g, 0, 3, "Karta graficzna", Some(100.)));
-        let sensors = ui::label("", "");
-        g.attach(&boxed("Czujniki i bateria", sensors.upcast_ref()), 1, 3, 1, 1);
-        Performance { root: ui::scroll(&g), cpu, mem, disk, net, gpu, sensors, cores, bars: Default::default() }
+/// Small live tiles above the process list; clicking one opens the performance page.
+pub struct Strip { pub root: gtk::Box, tiles: Vec<(gtk::Label, Graph)> }
+impl Strip {
+    pub fn new(open: impl Fn() + Clone + 'static) -> Strip {
+        let root = ui::row(8);
+        root.set_homogeneous(true);
+        root.set_margin_start(12); root.set_margin_end(12); root.set_margin_top(12);
+        let tiles = [("Procesor", Some(100.)), ("Pamięć", Some(100.)), ("Dysk", None), ("Sieć", None), ("Grafika", Some(100.))].map(|(t, max)| {
+            let (e, b, top, v, g) = (gtk::Button::new(), ui::column(6), ui::row(4), ui::label("", "value"), Graph::new(35, max, 5.));
+            e.style_context().add_class("tile");
+            g.area.set_vexpand(false);
+            top.add(&ui::label(t, "hint")); top.pack_end(&v, false, false, 0);
+            b.add(&top); b.add(&g.area); e.add(&b);
+            let open = open.clone();
+            e.connect_clicked(move |_| open());
+            root.add(&e);
+            (v, g)
+        });
+        Strip { root, tiles: tiles.into() }
     }
     pub fn update(&self, m: &Machine) {
-        let set = |c: &Card, v: String, i: String, a, b| { c.value.set_text(&v); c.info.set_text(&i); c.graph.push(a, b) };
+        let p = |v: f64| format!("{v:.0} %");
+        let r = |v: f64| if v < 1. { "–".into() } else { bytes(v) + "/s" };
+        for ((l, g), (t, a, b)) in self.tiles.iter().zip([(p(m.cpu), m.cpu, 0.), (p(m.mem()), m.mem(), 0.), (r(m.read + m.write), m.read, m.write), (r(m.down + m.up), m.down, m.up), (p(m.gpu), m.gpu, 0.)]) { l.set_text(&t); g.push(a, b) }
+    }
+}
+
+pub struct Performance { pub root: gtk::ScrolledWindow, cpu: Card, mem: Card, disk: Card, net: Card, gpu: Card, chips: gtk::FlowBox, chip: RefCell<Vec<gtk::Label>>, cores: gtk::FlowBox, bars: RefCell<Vec<(gtk::Label, Graph)>> }
+impl Performance {
+    pub fn new() -> Performance {
+        let g = gtk::Grid::builder().column_homogeneous(true).row_spacing(12).column_spacing(12).border_width(12).build();
+        let [cpu, mem, disk, net, gpu] = [("Procesor", Some(100.)), ("Pamięć", Some(100.)), ("Dysk", None), ("Sieć", None), ("Karta graficzna", Some(100.))].map(|(t, m)| card(t, m));
+        let cores = gtk::FlowBox::builder().homogeneous(true).selection_mode(gtk::SelectionMode::None).column_spacing(10).row_spacing(6).build();
+        cpu.root.add(&cores);
+        let chips = gtk::FlowBox::builder().max_children_per_line(12).selection_mode(gtk::SelectionMode::None).column_spacing(8).row_spacing(8).build();
+        let sensors = ui::column(8);
+        sensors.style_context().add_class("card");
+        sensors.add(&ui::label("Czujniki i bateria", "section"));
+        sensors.add(&chips);
+        for (c, x, y, w) in [(&cpu.root, 0, 0, 4), (&mem.root, 4, 0, 2), (&disk.root, 0, 1, 2), (&net.root, 2, 1, 2), (&gpu.root, 4, 1, 2), (&sensors, 0, 2, 6)] { g.attach(c, x, y, w, 1) }
+        Performance { root: ui::scroll(&g), cpu, mem, disk, net, gpu, chips, chip: Default::default(), cores, bars: Default::default() }
+    }
+    pub fn update(&self, m: &Machine) {
+        let set = |c: &Card, v: String, i: String, a, b| { c.value.set_text(&v); c.info.set_markup(&i); c.graph.push(a, b) };
         let up = m.uptime / 60;
-        set(&self.cpu, format!("{:.0} %", m.cpu), format!("{} GHz · obciążenie {} · włączony {} d {} h {} min", format!("{:.2}", m.mhz / 1000.).replace('.', ","), m.load, up / 1440, up / 60 % 24, up % 60), m.cpu, 0.);
+        let up = if up >= 1440 { format!("{} d {} h", up / 1440, up / 60 % 24) } else { format!("{} h {} min", up / 60, up % 60) };
+        let ghz = if m.mhz > 0. { format!("{:.2} GHz · ", m.mhz / 1000.).replace('.', ",") } else { String::new() };
+        set(&self.cpu, format!("{:.0} %", m.cpu), format!("{ghz}średnie obciążenie {} · włączony od {up}", m.load), m.cpu, 0.);
         let gb = |b: u64| bytes(b as f64);
-        let swap = if m.swap_total > 0 { format!(" · swap {} z {}", gb(m.swap_used), gb(m.swap_total)) } else { String::new() };
-        set(&self.mem, format!("{:.0} %", m.mem()), format!("{} z {} · bufor plików {}{swap}", gb(m.mem_used), gb(m.mem_total), gb(m.cached)), m.mem(), 0.);
-        set(&self.disk, bytes(m.read + m.write) + "/s", format!("żółty: odczyt {}/s · fioletowy: zapis {}/s", bytes(m.read), bytes(m.write)), m.read, m.write);
-        set(&self.net, bytes(m.down + m.up) + "/s", format!("żółty: pobieranie {}/s · fioletowy: wysyłanie {}/s", bytes(m.down), bytes(m.up)), m.down, m.up);
+        let swap = if m.swap_total > 0 { format!("\nPlik wymiany: {} z {}", gb(m.swap_used), gb(m.swap_total)) } else { String::new() };
+        set(&self.mem, format!("{:.0} %", m.mem()), format!("Zajęte: {} z {}\nBufor plików: {}{swap}", gb(m.mem_used), gb(m.mem_total), gb(m.cached)), m.mem(), 0.);
+        let speed = |v: f64| bytes(v) + "/s";
+        set(&self.disk, speed(m.read + m.write), ui::legend(&format!("odczyt {}", speed(m.read)), &format!("zapis {}", speed(m.write))).replace("   ", "\n"), m.read, m.write);
+        set(&self.net, speed(m.down + m.up), ui::legend(&format!("odbiór {}", speed(m.down)), &format!("wysyłka {}", speed(m.up))).replace("   ", "\n"), m.down, m.up);
         set(&self.gpu, format!("{:.0} %", m.gpu), format!("Twoje programy{}", m.gpu_mhz.map(|f| format!(" · {f} MHz")).unwrap_or_default()), m.gpu, 0.);
-        let mut s: Vec<String> = m.temps.iter().map(|(n, t)| format!("{n}: {t:.0} °C")).collect();
-        if let Some(f) = m.fan { s.push(format!("Wentylator: {f} obr./min")) }
-        s.extend(m.batteries.iter().map(|(n, c, st, w)| format!("Bateria {n}: {c} %, {st}{}", if *w > 0.05 { format!(", {} W", num(*w)) } else { String::new() })));
-        self.sensors.set_text(&if s.is_empty() { "Brak czujników".into() } else { s.join("\n") });
+        let mut s: Vec<String> = m.temps.iter().map(|(n, t)| format!("{n}  <span foreground='{}'><b>{t:.0} °C</b></span>", if *t >= 80. { "#f0967c" } else { "#ffbe5c" })).collect();
+        if let Some(f) = m.fan { s.push(format!("Wentylator  <span foreground='#ffbe5c'><b>{f}</b></span> obr./min")) }
+        let many = m.batteries.len() > 1;
+        s.extend(m.batteries.iter().enumerate().map(|(i, (_, c, st, w))| format!("Bateria{}  <span foreground='#ffbe5c'><b>{c} %</b></span>  {st}{}", if many { format!(" {}", i + 1) } else { String::new() }, if *w > 0.05 { format!(", {} W", num(*w)) } else { String::new() })));
+        if s.is_empty() { s.push("Brak czujników".into()) }
+        let mut chip = self.chip.borrow_mut();
+        if chip.len() != s.len() {
+            self.chips.foreach(|w| self.chips.remove(w));
+            *chip = s.iter().map(|_| { let l = ui::label("", "chip"); self.chips.add(&l); l }).collect();
+            self.chips.show_all();
+        }
+        for (l, t) in chip.iter().zip(&s) { l.set_markup(t) }
         let mut bars = self.bars.borrow_mut();
         if bars.len() != m.cores.len() {
             self.cores.foreach(|w| self.cores.remove(w));
-            *bars = (0..m.cores.len()).map(|_| { let (b, l, g) = (ui::column(2), ui::label("", "hint"), Graph::new(42, Some(100.), 5.)); b.add(&l); b.add(&g.area); self.cores.add(&b); (l, g) }).collect();
+            *bars = (0..m.cores.len()).map(|_| { let (b, l, g) = (ui::column(3), ui::label("", "hint"), Graph::new(35, Some(100.), 5.)); g.area.set_vexpand(false); b.add(&l); b.add(&g.area); self.cores.add(&b); (l, g) }).collect();
             self.cores.set_min_children_per_line(m.cores.len().min(4) as u32);
             self.cores.set_max_children_per_line(m.cores.len().clamp(1, 8) as u32);
             self.cores.show_all();
         }
-        for (i, ((l, g), v)) in bars.iter().zip(&m.cores).enumerate() { l.set_text(&format!("{i}: {v:.0} %")); g.push(*v, 0.) }
+        for (i, ((l, g), v)) in bars.iter().zip(&m.cores).enumerate() { l.set_text(&format!("Rdzeń {}  {v:.0} %", i + 1)); g.push(*v, 0.) }
     }
 }
 
@@ -74,7 +112,7 @@ fn when(t: u64) -> String { glib::DateTime::from_unix_local(t as i64).and_then(|
 impl History {
     pub fn new(record: gtk::Widget) -> Rc<History> {
         let root = ui::column(10);
-        let area = gtk::DrawingArea::builder().hexpand(true).vexpand(true).height_request(240).margin_start(10).margin_end(10).build();
+        let area = gtk::DrawingArea::builder().hexpand(true).vexpand(true).height_request(200).margin_start(12).margin_end(12).build();
         area.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
         let info = ui::label("", "");
         let h = Rc::new(History { root: root.clone(), points: Default::default(), range: Cell::new(0), at: Cell::new(None), area: area.clone(), info: info.clone(), loaded: Cell::new(0) });
@@ -83,11 +121,12 @@ impl History {
         let w = Rc::downgrade(&h);
         bar.add(&ui::choice(&RANGES.map(|r| r.0), 0, move |i| if let Some(h) = w.upgrade() { h.range.set(i); h.at.set(None); h.reload() }));
         bar.pack_end(&record, false, false, 0);
-        let key = ui::label("Żółty: procesor · fioletowy: pamięć. Kliknij wykres, żeby zobaczyć, co wtedy działało.", "hint");
-        key.set_margin_start(10);
+        let key = ui::label("", "hint");
+        key.set_markup(&(ui::legend("procesor", "pamięć") + "   Kliknij wykres, żeby zobaczyć, co wtedy działało."));
+        key.set_margin_start(12);
         let b = ui::column(0);
         b.style_context().add_class("card");
-        b.set_margin_start(10); b.set_margin_end(10); b.set_margin_bottom(10);
+        b.set_margin_start(12); b.set_margin_end(12); b.set_margin_bottom(12);
         info.set_height_request(130); info.set_yalign(0.);
         b.add(&info);
         for x in [bar.upcast_ref::<gtk::Widget>(), key.upcast_ref(), area.upcast_ref(), b.upcast_ref()] { root.add(x) }
@@ -127,6 +166,7 @@ impl History {
         c.set_antialias(cairo::Antialias::None);
         ui::colour(c, 0x0a0a20, 1.); let _ = c.paint();
         let rows = (h / B).floor();
+        ui::unlit(c, (w / B) as usize, rows as usize, B, (w / B).floor() * B, h);
         let cols = columns(&self.points.borrow(), from, span, (w / B) as usize, history::EVERY);
         for (rgb, mem) in [(ui::AMBER, false), (ui::VIOLET, true)] {
             ui::colour(c, rgb, 1.);
@@ -159,10 +199,11 @@ fn table(heads: &[&str], end: &gtk::Button) -> Table {
     let view = gtk::TreeView::builder().model(&store).enable_search(false).build();
     for (i, h) in heads.iter().enumerate() {
         let c = gtk::TreeViewColumn::builder().title(*h).resizable(true).sort_column_id(i as i32).build();
-        let t = gtk::CellRendererText::new();
+        let t = gtk::CellRendererText::builder().ypad(5).xpad(6).build();
         gtk::prelude::CellLayoutExt::pack_start(&c, &t, true);
         gtk::prelude::CellLayoutExt::add_attribute(&c, &t, "text", i as i32);
         c.set_min_width(90);
+        c.set_expand(heads.len() < 5 || i == 0);
         view.append_column(&c);
     }
     let ids: Rc<RefCell<Vec<(Id, String)>>> = Default::default();
@@ -228,7 +269,7 @@ pub struct Files { pub root: gtk::Box, t: Table, note: gtk::Label, path: RefCell
 impl Files {
     pub fn new() -> Rc<Files> {
         let root = ui::column(10);
-        root.set_border_width(10);
+        root.set_border_width(12);
         let drop = ui::row(10);
         drop.style_context().add_class("drop");
         let note = ui::label("Przeciągnij tu plik lub folder, żeby zobaczyć, który program go używa.", "");

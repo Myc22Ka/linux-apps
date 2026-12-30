@@ -4,8 +4,16 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 const CSS: &str = "
 .pixel { background: #17122f; color: #f4ebde; font-family: 'Terminus','Terminess Nerd Font',monospace; font-size: 16px; border-radius: 0; }
-.pixel .bar { background: #241c47; border-bottom: 2px solid #4a3068; padding: 6px; }
-.pixel .card { background: #241c47; border: 2px solid #4a3068; padding: 10px; }
+.pixel .bar { padding: 10px 12px; }
+.pixel .side { background: #110d25; border-right: 2px solid #2a2050; padding: 10px 0; }
+.pixel .side button { background: transparent; border: none; border-left: 4px solid transparent; color: #a79fc4; padding: 9px 22px 9px 12px; }
+.pixel .side button:hover, .pixel .side button:focus { background: #1f183d; color: #f4ebde; border-color: transparent; }
+.pixel .side button:checked { background: #2a2050; color: #ffbe5c; border-color: #ffbe5c; }
+.pixel .tile { background: #1f183d; border: 2px solid #2a2050; padding: 8px 10px; }
+.pixel .tile:hover { border-color: #bd94d1; }
+.pixel .tile .value { font-size: 16px; }
+.pixel .chip { background: #17122f; border: 2px solid #33265a; padding: 6px 12px; }
+.pixel .card { background: #1f183d; border: 2px solid #33265a; padding: 12px; }
 .pixel .section { color: #bd94d1; font-weight: bold; }
 .pixel .value { color: #ffbe5c; font-weight: bold; font-size: 24px; }
 .pixel .hint { color: #bdb4d6; font-size: 14px; }
@@ -16,10 +24,10 @@ const CSS: &str = "
 .pixel button.danger:hover { background: #f0967c; color: #17122f; }
 .pixel entry { background: #0a0a20; color: #f4ebde; border: 2px solid #6d4286; border-radius: 0; box-shadow: none; caret-color: #ffbe5c; }
 .pixel entry:focus { border-color: #ffbe5c; }
-.pixel treeview { background: #17122f; color: #f4ebde; }
+.pixel treeview { background: #17122f; color: #f4ebde; -GtkTreeView-horizontal-separator: 12; }
 .pixel treeview:hover { background: #1f183d; }
 .pixel treeview:selected { background: #4a3068; color: #ffbe5c; }
-.pixel treeview header button { background: #241c47; color: #bd94d1; border-width: 0 0 2px 0; padding: 4px 6px; }
+.pixel treeview header button { background: #17122f; color: #8f86ad; border-color: #33265a; border-width: 0 0 2px 0; padding: 6px 8px; }
 .pixel treeview header button:hover { color: #ffbe5c; }
 .pixel scrollbar { background: #17122f; border: none; }
 .pixel scrollbar slider { background: #6d4286; border: none; border-radius: 0; min-width: 10px; min-height: 10px; }
@@ -107,12 +115,36 @@ pub fn as_admin(on: &impl IsA<gtk::Widget>, args: Vec<String>) {
     }
 }
 
+/// Dark squares behind a graph, like the unlit lamps of a display.
+pub fn unlit(c: &cairo::Context, cols: usize, rows: usize, block: f64, w: f64, h: f64) {
+    colour(c, 0x16122e, 1.);
+    for x in 0..cols { for y in 0..rows { c.rectangle(w - (x + 1) as f64 * block, h - (y + 1) as f64 * block, block - 1., block - 1.) } }
+    let _ = c.fill();
+}
+/// Pixel picture in the text colour of the widget it is in.
+pub fn glyph(art: &'static [&'static str]) -> gtk::DrawingArea {
+    let a = gtk::DrawingArea::builder().width_request(24).height_request(24).valign(gtk::Align::Center).build();
+    a.connect_draw(move |a, c| {
+        let k = a.style_context().color(a.state_flags());
+        c.set_antialias(cairo::Antialias::None);
+        c.set_source_rgba(k.red(), k.green(), k.blue(), k.alpha());
+        for (y, l) in art.iter().enumerate() { for (x, _) in l.char_indices().filter(|p| p.1 == '#') { c.rectangle(2. * x as f64, 2. * y as f64, 2., 2.) } }
+        let _ = c.fill();
+        glib::Propagation::Stop
+    });
+    a
+}
+/// "■ text" pairs in the two graph colours.
+pub fn legend(a: &str, b: &str) -> String {
+    format!("<span foreground='#ffbe5c'>■</span> {}   <span foreground='#bd94d1'>■</span> {}", glib::markup_escape_text(a), glib::markup_escape_text(b))
+}
+
 /// Bars built from square blocks. Values are kept as given and scaled to `max`, or to the largest one shown.
 #[derive(Clone)]
 pub struct Graph { pub area: gtk::DrawingArea, data: Rc<RefCell<[VecDeque<f64>; 2]>> }
 impl Graph {
     pub fn new(height: i32, max: Option<f64>, block: f64) -> Graph {
-        let area = gtk::DrawingArea::builder().hexpand(true).height_request(height).build();
+        let area = gtk::DrawingArea::builder().hexpand(true).vexpand(true).height_request(height).build();
         let data: Rc<RefCell<[VecDeque<f64>; 2]>> = Default::default();
         let d = data.clone();
         area.connect_draw(move |a, c| {
@@ -120,6 +152,7 @@ impl Graph {
             c.set_antialias(cairo::Antialias::None);
             colour(c, 0x0a0a20, 1.); let _ = c.paint();
             let (cols, rows) = ((w / block) as usize, (h / block) as usize);
+            unlit(c, cols, rows, block, w, h);
             let d = d.borrow();
             let shown = |i: usize| d[i].iter().rev().take(cols);
             let top = max.unwrap_or_else(|| shown(0).chain(shown(1)).fold(1024., |a: f64, b| a.max(*b)));
