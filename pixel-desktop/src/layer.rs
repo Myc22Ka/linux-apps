@@ -1,7 +1,7 @@
 //! Transparent window with the icons, stacked just above xfdesktop.
 use crate::{art, config::{self, Config, Positions}, files::{self, Op}, items::{self, IconCache, Item, Kind}, wallpaper::{self, Wallpaper}};
 use gtk::{cairo, gdk, gio, glib::{self, Propagation}, pango, prelude::*};
-use std::{cell::RefCell, collections::HashSet, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::{BTreeSet, HashSet}, path::PathBuf, rc::Rc, time::Duration};
 
 const MX: i32 = 8;
 const MY: i32 = 16;
@@ -58,10 +58,18 @@ impl Folder {
     fn turn(&mut self, d: i32) { self.page = (self.page as i32 + d).clamp(0, self.pages() as i32 - 1) as usize; self.sel = None }
 }
 
-struct Drag { i: usize, dx: i32, dy: i32, start: (i32, i32), moved: bool }
+struct Drag { i: usize, start: (i32, i32), moved: bool }
+/// Rubber band; `keep` is what was selected before it started (with Ctrl).
+struct Band { from: (i32, i32), to: (i32, i32), keep: BTreeSet<usize> }
+impl Band {
+    fn rect(&self) -> Rect {
+        let ((a, b), (c, d)) = (self.from, self.to);
+        (a.min(c), b.min(d), (a - c).abs(), (b - d).abs())
+    }
+}
 /// What the window has to do after an input event.
 #[derive(Default)]
-struct Todo { redraw: Vec<Rect>, all: bool, launch: Option<(Kind, String)>, menu: Option<usize>, native: Option<&'static str>, save: bool }
+struct Todo { redraw: Vec<Rect>, all: bool, launch: Option<(Kind, String)>, menu: bool, native: Option<&'static str>, save: bool }
 
 pub struct State {
     cfg: Config,
@@ -70,8 +78,9 @@ pub struct State {
     grid: Grid,
     items: Vec<Item>,
     cache: IconCache,
-    sel: Option<usize>,
+    sel: BTreeSet<usize>,
     drag: Option<Drag>,
+    band: Option<Band>,
     folder: Option<Folder>,
     /// Icon under files dragged from another program.
     target: Option<usize>,
@@ -84,13 +93,14 @@ fn hit(items: &[Item], g: &Grid, x: i32, y: i32) -> Option<usize> {
 impl State {
     pub fn new(cfg: Config, w: i32, h: i32) -> Self {
         let grid = Grid::new(&cfg, w, h);
-        State { cfg, w, h, grid, items: vec![], cache: IconCache::default(), sel: None, drag: None, folder: None, target: None }
+        State { cfg, w, h, grid, items: vec![], cache: IconCache::default(), sel: BTreeSet::new(), drag: None, band: None, folder: None, target: None }
     }
     pub fn reload(&mut self) {
         self.grid = Grid::new(&self.cfg, self.w, self.h);
         self.items = items::desktop(&self.cfg, &mut self.cache);
         self.grid.arrange(&mut self.items, &config::load_positions());
-        (self.sel, self.drag, self.folder, self.target) = (None, None, None, None);
+        self.sel.clear();
+        (self.drag, self.band, self.folder, self.target) = (None, None, None, None);
     }
     pub fn open_system(&mut self) {
         let apps = items::system_apps(&mut self.cache);
@@ -103,7 +113,7 @@ impl State {
         p
     }
 
-    fn press(&mut self, x: i32, y: i32, button: u32, double: bool) -> Todo {
+    fn press(&mut self, x: i32, y: i32, button: u32, double: bool, ctrl: bool) -> Todo {
         let mut t = Todo::default();
         if let Some(f) = &mut self.folder {
             let r = f.rect;
@@ -120,7 +130,7 @@ impl State {
         }
         let it = hit(&self.items, &self.grid, x, y);
         if double {
-            self.drag = None;
+            (self.drag, self.band) = (None, None);
             match it.filter(|_| button == 1).map(|i| &self.items[i]) {
                 Some(i) if matches!(i.kind, Kind::System) => { self.open_system(); t.all = true }
                 Some(i) => t.launch = Some((i.kind.clone(), i.name.clone())),
@@ -128,38 +138,82 @@ impl State {
             }
             return t;
         }
-        t.redraw = self.sel.into_iter().chain(it).map(|i| self.cell_rect(&self.items[i])).collect();
-        self.sel = it;
+        let before = self.sel.clone();
+        match it {
+            Some(i) if ctrl && button == 1 => { if !self.sel.remove(&i) { self.sel.insert(i); } }
+            Some(i) if !self.sel.contains(&i) => self.sel = [i].into(),
+            None if !ctrl => self.sel.clear(),
+            _ => {} // a press on a selected icon keeps the group, so that it can be dragged
+        }
+        t.redraw = self.changed(&before);
         match (button, it) {
-            (1, Some(i)) => self.drag = Some(Drag { i, dx: x - self.items[i].x, dy: y - self.items[i].y, start: (x, y), moved: false }),
-            (3, Some(i)) => t.menu = Some(i),
+            (1, Some(i)) if self.sel.contains(&i) => self.drag = Some(Drag { i, start: (x, y), moved: false }),
+            (1, None) => self.band = Some(Band { from: (x, y), to: (x, y), keep: self.sel.clone() }),
+            (3, Some(_)) => t.menu = true,
             (3, None) => t.native = Some("xfdesktop --menu"),
             (2, None) => t.native = Some("xfdesktop --windowlist"),
             _ => {}
         }
         t
     }
+    /// Areas of icons whose selection differs from `before`.
+    fn changed(&self, before: &BTreeSet<usize>) -> Vec<Rect> { self.sel.symmetric_difference(before).map(|&i| self.cell_rect(&self.items[i])).collect() }
+
     fn motion(&mut self, x: i32, y: i32) -> Todo {
         let mut t = Todo::default();
+        if let Some(b) = &mut self.band {
+            let old = b.rect();
+            b.to = (x, y);
+            let (r, before) = (b.rect(), self.sel.clone());
+            // the icon or its name has to be touched, not just the empty edge of its cell
+            let inside = self.items.iter().enumerate().filter(|(_, i)| {
+                i.x + 20 < r.0 + r.2 && r.0 < i.x + self.grid.cw - 20 && i.y + 4 < r.1 + r.3 && r.1 < i.y + self.grid.ch - 10
+            }).map(|(n, _)| n);
+            self.sel = b.keep.iter().copied().chain(inside).collect();
+            t.redraw = self.changed(&before);
+            t.redraw.extend([old, r].map(|r| (r.0 - 4, r.1 - 4, r.2 + 8, r.3 + 8)));
+            return t;
+        }
         let Some(d) = &mut self.drag else { return t };
-        if !d.moved && (x - d.start.0).abs() + (y - d.start.1).abs() < 6 { return t }
+        let (dx, dy) = (x - d.start.0, y - d.start.1);
+        if !d.moved && dx.abs() + dy.abs() < 6 { return t }
         d.moved = true;
-        let (i, nx, ny) = (d.i, x - d.dx, y - d.dy);
-        t.redraw.push(self.cell_rect(&self.items[i]));
-        (self.items[i].x, self.items[i].y) = (nx, ny);
-        t.redraw.push(self.cell_rect(&self.items[i]));
+        for &i in &self.sel {
+            t.redraw.push(self.cell_rect(&self.items[i]));
+            let home = self.grid.pos(self.items[i].cell);
+            (self.items[i].x, self.items[i].y) = (home.0 + dx, home.1 + dy);
+            t.redraw.push(self.cell_rect(&self.items[i]));
+        }
         t
     }
-    fn release(&mut self) -> Todo {
+    fn release(&mut self, ctrl: bool) -> Todo {
         let mut t = Todo::default();
-        let Some(d) = self.drag.take().filter(|d| d.moved) else { return t };
+        if let Some(b) = self.band.take() {
+            let r = b.rect();
+            t.redraw.push((r.0 - 4, r.1 - 4, r.2 + 8, r.3 + 8));
+            return t;
+        }
+        let Some(d) = self.drag.take() else { return t };
+        if !d.moved {
+            // a plain click on one icon of a group selects just that icon
+            if !ctrl { let before = std::mem::replace(&mut self.sel, [d.i].into()); t.redraw = self.changed(&before) }
+            return t;
+        }
+        // Move the whole group by the same number of cells, kept inside the grid.
         let (from, to) = (self.items[d.i].cell, self.grid.nearest(self.items[d.i].x, self.items[d.i].y));
-        let other = self.items.iter().position(|i| i.cell == to).filter(|&o| o != d.i);
-        for (i, cell) in [(Some(d.i), to), (other, from)] {
-            let Some(i) = i else { continue };
+        let group: Vec<_> = self.sel.iter().map(|&i| self.items[i].cell).collect();
+        let fit = |v: i32, cells: &[i32], n: i32| v.clamp(-cells.iter().min().unwrap(), n - 1 - cells.iter().max().unwrap());
+        let dx = fit(to.0 - from.0, &group.iter().map(|c| c.0).collect::<Vec<_>>(), self.grid.cols);
+        let dy = fit(to.1 - from.1, &group.iter().map(|c| c.1).collect::<Vec<_>>(), self.grid.rows);
+        let dest: HashSet<_> = group.iter().map(|c| (c.0 + dx, c.1 + dy)).collect();
+        // Icons that were in the way take the cells the group has left.
+        let mut vacated = group.into_iter().filter(|c| !dest.contains(c));
+        for i in 0..self.items.len() {
+            let c = self.items[i].cell;
+            let new = if self.sel.contains(&i) { (c.0 + dx, c.1 + dy) } else if dest.contains(&c) { vacated.next().unwrap_or(c) } else { continue };
             t.redraw.push(self.cell_rect(&self.items[i]));
-            self.items[i].cell = cell;
-            (self.items[i].x, self.items[i].y) = self.grid.pos(cell);
+            self.items[i].cell = new;
+            (self.items[i].x, self.items[i].y) = self.grid.pos(new);
             t.redraw.push(self.cell_rect(&self.items[i]));
         }
         t.save = true;
@@ -191,9 +245,19 @@ impl State {
         c.paint()?;
         c.set_operator(cairo::Operator::Over);
         let clip = c.clip_extents()?;
-        let dragged = self.drag.as_ref().map(|d| d.i);
-        for i in (0..self.items.len()).filter(|&i| Some(i) != dragged).chain(dragged) {
-            paint_item(c, &mut self.items[i], self.sel == Some(i) || self.target == Some(i), &self.grid, &self.cfg, clip)?;
+        let dragged = if self.drag.is_some() { self.sel.clone() } else { BTreeSet::new() };
+        for i in (0..self.items.len()).filter(|i| !dragged.contains(i)).chain(dragged.iter().copied()) {
+            paint_item(c, &mut self.items[i], self.sel.contains(&i) || self.target == Some(i), &self.grid, &self.cfg, clip)?;
+        }
+        if let Some(b) = &self.band {
+            let r = b.rect();
+            let (x, y, w, h) = (r.0 as f64, r.1 as f64, r.2 as f64, r.3 as f64);
+            c.set_source_rgba(AMBER[0], AMBER[1], AMBER[2], 0.18);
+            c.rectangle(x, y, w, h);
+            c.fill()?;
+            c.set_source_rgb(AMBER[0], AMBER[1], AMBER[2]);
+            for (x, y, w, h) in [(x, y, w, 2.), (x, y + h - 2., w, 2.), (x, y, 2., h), (x + w - 2., y, 2., h)] { c.rectangle(x, y, w, h) }
+            c.fill()?;
         }
         let Some(f) = &mut self.folder else { return Ok(()) };
         let (x, y, w, h) = (f.rect.0 as f64, f.rect.1 as f64, f.rect.2 as f64, f.rect.3 as f64);
@@ -283,20 +347,26 @@ fn place(win: &gtk::Window, st: &Shared) {
     win.resize(g.width(), g.height());
 }
 
-fn popup(win: &gtk::Window, kind: Kind, name: String) {
+fn popup(win: &gtk::Window, chosen: Vec<(Kind, String)>) {
     let m = gtk::Menu::new();
     m.set_attach_widget(Some(win));
-    let add = |label: &str, f: Box<dyn Fn()>| { let i = gtk::MenuItem::with_label(label); i.connect_activate(move |_| f()); m.append(&i) };
-    let is_file = matches!(&kind, Kind::File(p) if p.starts_with(items::desktop_dir()));
-    if !matches!(kind, Kind::System) { let k = kind.clone(); add("Otwórz", Box::new(move || items::launch(&k, &name))) }
-    if is_file {
-        let Kind::File(p) = &kind else { unreachable!() };
-        let uri = gio::File::for_path(p).uri().to_string();
-        let label = if p.extension().is_some_and(|e| e == "desktop") { "Usuń skrót (do kosza)" } else { "Przenieś do kosza" };
-        add(label, Box::new(move || files::trash(vec![uri.clone()])));
-        add("Pokaż w folderze", Box::new(|| items::launch(&Kind::File(items::desktop_dir()), "Pulpit")));
+    let add = |label: &str, n: usize, f: Box<dyn Fn()>| {
+        let i = gtk::MenuItem::with_label(&if n > 1 { format!("{label} ({n})") } else { label.to_string() });
+        i.connect_activate(move |_| f());
+        m.append(&i);
+    };
+    let desk = items::desktop_dir();
+    let files: Vec<PathBuf> = chosen.iter().filter_map(|(k, _)| match k { Kind::File(p) if p.starts_with(&desk) => Some(p.clone()), _ => None }).collect();
+    let open: Vec<_> = chosen.into_iter().filter(|(k, _)| !matches!(k, Kind::System)).collect();
+    if !open.is_empty() { add("Otwórz", open.len(), Box::new(move || for (k, n) in &open { items::launch(k, n) })) }
+    if !files.is_empty() {
+        let shortcuts = files.iter().all(|p| p.extension().is_some_and(|e| e == "desktop"));
+        let label = match (shortcuts, files.len()) { (true, 1) => "Usuń skrót (do kosza)", (true, _) => "Usuń skróty (do kosza)", _ => "Przenieś do kosza" };
+        let uris: Vec<String> = files.iter().map(|p| gio::File::for_path(p).uri().into()).collect();
+        add(label, files.len(), Box::new(move || files::trash(uris.clone())));
+        add("Pokaż w folderze", 1, Box::new(|| items::launch(&Kind::File(items::desktop_dir()), "Pulpit")));
     }
-    add("Ustawienia pulpitu", Box::new(open_settings));
+    add("Ustawienia pulpitu", 1, Box::new(open_settings));
     m.show_all();
     m.popup_at_pointer(None);
 }
@@ -309,7 +379,7 @@ fn apply(win: &gtk::Window, st: &Shared, t: Todo) {
     for r in t.redraw { win.queue_draw_area(r.0, r.1, r.2, r.3) }
     if t.save { config::save_positions(&st.borrow().positions()) }
     if let Some((k, n)) = t.launch { items::launch(&k, &n) }
-    if let Some(i) = t.menu { let (k, n) = { let s = st.borrow(); (s.items[i].kind.clone(), s.items[i].name.clone()) }; popup(win, k, n) }
+    if t.menu { let v = { let s = st.borrow(); s.sel.iter().map(|&i| (s.items[i].kind.clone(), s.items[i].name.clone())).collect() }; popup(win, v) }
     if let Some(cmd) = t.native {
         if let Some(d) = gdk::Display::default() { if let Some(s) = d.default_seat() { s.ungrab() } d.flush() }
         let _ = glib::spawn_command_line_async(cmd);
@@ -396,7 +466,7 @@ pub fn activate(app: &gtk::Application) {
     win.connect_button_press_event(move |w, e| {
         let (x, y) = e.position();
         let double = match e.event_type() { gdk::EventType::ButtonPress => false, gdk::EventType::DoubleButtonPress => true, _ => return Propagation::Stop };
-        let t = s.borrow_mut().press(x as i32, y as i32, e.button(), double);
+        let t = s.borrow_mut().press(x as i32, y as i32, e.button(), double, e.state().contains(gdk::ModifierType::CONTROL_MASK));
         apply(w, &s, t);
         Propagation::Stop
     });
@@ -408,7 +478,7 @@ pub fn activate(app: &gtk::Application) {
         Propagation::Stop
     });
     let s = st.clone();
-    win.connect_button_release_event(move |w, _| { let t = s.borrow_mut().release(); apply(w, &s, t); Propagation::Stop });
+    win.connect_button_release_event(move |w, e| { let t = s.borrow_mut().release(e.state().contains(gdk::ModifierType::CONTROL_MASK)); apply(w, &s, t); Propagation::Stop });
     let s = st.clone();
     win.connect_scroll_event(move |w, e| {
         if let Some(f) = &mut s.borrow_mut().folder {
@@ -469,12 +539,13 @@ pub fn activate(app: &gtk::Application) {
 }
 
 /// Off-screen preview over the bundled still: desktop, or the open System folder.
-pub fn render(out: &str, folder: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn render(out: &str, folder: bool, band: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut f = std::fs::File::open(config::asset("night-lake.png"))?;
     let bg = cairo::ImageSurface::create_from_png(&mut f)?;
     let mut st = State::new(config::load(), bg.width(), bg.height() - 36);
     st.reload();
     if folder { st.open_system() }
+    if band { let y = MY + st.grid.ch * 3 - 30; st.press(260, 6, 1, false, false); st.motion(60, y); }
     let top = cairo::ImageSurface::create(cairo::Format::ARgb32, bg.width(), bg.height())?;
     st.paint(&cairo::Context::new(&top)?)?;
     let c = cairo::Context::new(&bg)?;
@@ -536,18 +607,61 @@ mod tests {
     fn click_does_not_move_but_drag_snaps_and_swaps() {
         let mut s = state(&["a", "b"]);
         let (w, h) = (s.grid.cw, s.grid.ch);
-        s.press(MX + 50, MY + 50, 1, false);
+        s.press(MX + 50, MY + 50, 1, false, false);
         s.motion(MX + 52, MY + 51);
-        assert!(!s.release().save && s.items[0].cell == (0, 0) && s.sel == Some(0));
-        s.press(MX + 50, MY + 50, 1, false);
+        assert!(!s.release(false).save && s.items[0].cell == (0, 0) && s.sel == [0].into());
+        s.press(MX + 50, MY + 50, 1, false, false);
         s.motion(MX + 50 + 2 * w + 20, MY + 50 + h - 10);
         assert!(s.items[0].x == MX + 2 * w + 20, "follows the pointer exactly");
-        assert!(s.release().save);
+        assert!(s.release(false).save);
         assert_eq!(s.items[0].cell, (2, 1));
-        s.press(MX + 2 * w + 50, MY + h + 50, 1, false);
+        s.press(MX + 2 * w + 50, MY + h + 50, 1, false, false);
         s.motion(MX + 50, MY + h + 50);
-        s.release();
+        s.release(false);
         assert_eq!((s.items[0].cell, s.items[1].cell), ((0, 1), (2, 1)));
+    }
+    #[test]
+    fn band_and_ctrl_select_several() {
+        let mut s = state(&["a", "b", "c"]); // one column
+        s.press(600, 5, 1, false, false);
+        s.motion(60, MY + s.grid.ch + 40);
+        assert_eq!(s.sel, [0, 1].into());
+        s.motion(60, 40); // shrinking the band deselects again
+        assert_eq!(s.sel, [0].into());
+        s.release(false);
+        assert!(s.band.is_none());
+        let at = |s: &State, i: usize| (s.items[i].x + 50, s.items[i].y + 50);
+        let (x, y) = at(&s, 2);
+        s.press(x, y, 1, false, true);
+        s.release(true);
+        assert_eq!(s.sel, [0, 2].into());
+        assert!(s.press(x, y, 3, false, false).menu && s.sel.len() == 2, "menu works on the group");
+        s.press(x, y, 1, false, true);
+        s.release(true);
+        assert_eq!(s.sel, [0].into());
+        s.press(900, 900, 1, false, false);
+        s.release(false);
+        assert!(s.sel.is_empty());
+    }
+    #[test]
+    fn group_moves_together_and_never_overlaps() {
+        let mut s = state(&["a", "b", "c", "d"]);
+        let (x, y) = (s.items[1].x + 50, s.items[1].y + 50);
+        s.sel = [0, 1].into();
+        s.press(x, y, 1, false, false);
+        s.motion(x, y + s.grid.ch); // down by one: "c" is in the way
+        assert_eq!(s.items[0].y, MY + s.grid.ch);
+        assert!(s.release(false).save);
+        assert_eq!(s.items.iter().map(|i| i.cell).collect::<Vec<_>>(), [(0, 1), (0, 2), (0, 0), (0, 3)]);
+        let (x, y) = (s.items[1].x + 50, s.items[1].y + 50);
+        s.press(x, y, 1, false, false);
+        s.motion(x + 9000, y - 9000); // stays inside the grid with its shape intact
+        s.release(false);
+        let far = s.grid.cols - 1;
+        assert_eq!((s.items[0].cell, s.items[1].cell), ((far, 0), (far, 1)));
+        s.press(s.items[0].x + 50, s.items[0].y + 50, 1, false, false);
+        s.release(false);
+        assert_eq!(s.sel, [0].into(), "a plain click narrows the selection");
     }
     #[test]
     fn dropped_files_get_free_cells_near_the_pointer() {
@@ -571,9 +685,9 @@ mod tests {
     #[test]
     fn double_click_launches_and_empty_space_opens_xfce_menu() {
         let mut s = state(&["a"]);
-        assert!(s.press(MX + 50, MY + 50, 1, true).launch.is_some());
-        assert!(s.press(900, 900, 1, true).launch.is_none());
-        assert_eq!(s.press(900, 900, 3, false).native, Some("xfdesktop --menu"));
+        assert!(s.press(MX + 50, MY + 50, 1, true, false).launch.is_some());
+        assert!(s.press(900, 900, 1, true, false).launch.is_none());
+        assert_eq!(s.press(900, 900, 3, false, false).native, Some("xfdesktop --menu"));
     }
     #[test]
     fn folder_pages_launch_and_close() {
@@ -582,12 +696,12 @@ mod tests {
         s.folder = Some(Folder::new(apps, &s.grid, 1920, 1044));
         let r = s.folder.as_ref().unwrap().rect;
         assert_eq!(s.folder.as_ref().unwrap().pages(), 2);
-        s.press(r.0 + r.2 - 20, r.1 + r.3 - 10, 1, false);
+        s.press(r.0 + r.2 - 20, r.1 + r.3 - 10, 1, false, false);
         assert_eq!(s.folder.as_ref().unwrap().range(), 40..50);
-        let t = s.press(r.0 + 60, r.1 + 90, 1, true);
+        let t = s.press(r.0 + 60, r.1 + 90, 1, true, false);
         assert!(matches!(t.launch, Some((Kind::Uri(u), _)) if u == "40") && s.folder.is_none());
         s.folder = Some(Folder::new(vec![], &s.grid, 1920, 1044));
-        s.press(2, 2, 1, false);
+        s.press(2, 2, 1, false, false);
         assert!(s.folder.is_none());
     }
 }

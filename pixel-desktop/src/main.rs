@@ -11,7 +11,7 @@ const HELP: &str = "pixel-desktop [settings]          okno ustawień
 pixel-desktop run                 pulpit: ikony i tapeta
 pixel-desktop quit                wyłącz i przywróć ikony XFCE
 pixel-desktop toggle-wallpaper    włącz lub wyłącz animację
-pixel-desktop render desktop|system|settings PLIK.png
+pixel-desktop render desktop|system|selection|settings PLIK.png
 pixel-desktop icon PLIK.png | bench | --version";
 const ID: &str = "io.github.pixeldesktop.Desktop";
 
@@ -39,8 +39,9 @@ fn main() {
             } else { eprintln!("pixel-desktop nie działa") }
         }
         ["toggle-wallpaper"] => { let mut c = config::load(); c.wallpaper = !c.wallpaper; config::save(&c) }
-        ["render", "desktop", f] => check(layer::render(f, false)),
-        ["render", "system", f] => check(layer::render(f, true)),
+        ["render", "desktop", f] => check(layer::render(f, false, false)),
+        ["render", "system", f] => check(layer::render(f, true, false)),
+        ["render", "selection", f] => check(layer::render(f, false, true)),
         ["render", "settings", f] => settings::render(f.into()),
         ["icon", f] => check((|| {
             let s = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 256, 256)?;

@@ -7,6 +7,7 @@ Pixel-artowe ikony pulpitu i animowana tapeta dla **XFCE na X11**. Napisane w Ru
 - ikony programów są automatycznie zamieniane na pixel art,
 - przeciąganie na bieżąco, z przyciąganiem do siatki,
 - upuszczanie plików na pulpit, na foldery i na kosz (Ctrl kopiuje, Shift przenosi),
+- zaznaczanie wielu ikon ramką lub z Ctrl, wspólne przesuwanie i menu dla całej grupy,
 - usuwanie do kosza z menu ikony,
 - folder **System** z ustawieniami i narzędziami systemowymi,
 - tapeta wideo odtwarzana przez mpv, z pauzą na baterii i pod zmaksymalizowanym oknem.
@@ -32,7 +33,7 @@ Większość obciążenia to odtwarzanie wideo, na które język programu nie ma
 
 ## Ograniczenia
 
-Jeden monitor, tylko X11. Nie ma zaznaczania wielu ikon ani ikon pendrive'ów.
+Jeden monitor, tylko X11. Nie ma ikon pendrive'ów.
 Ikon z pulpitu nie można przeciągnąć do innego programu.
 Pakiet jest budowany dla x86_64.
 
