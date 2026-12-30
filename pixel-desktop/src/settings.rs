@@ -1,20 +1,7 @@
 //! Settings window. Every change is saved at once; the running desktop picks it up.
-use crate::{art, config::{self, Config}, items};
-use gtk::{cairo, gdk, gio, glib, prelude::*};
+use crate::{art, config::{self, Config}, items, scene, ui};
+use gtk::{cairo, gio, glib, prelude::*};
 use std::{cell::RefCell, fs, path::PathBuf, rc::Rc};
-
-const CSS: &str = "
-window { background: #17122f; color: #f4ebde; font-family: 'Terminus','Hack Nerd Font',monospace; font-size: 16px; }
-.title { font-size: 24px; font-weight: bold; color: #ffbe5c; }
-.section { color: #bd94d1; font-weight: bold; }
-.card { background: #241c47; border: 4px solid #4a3068; border-radius: 0; padding: 12px; }
-.hint { color: #bdb4d6; font-size: 14px; }
-button { background: #4a3068; color: #f4ebde; border: 2px solid #6d4286; border-radius: 0; box-shadow: none; text-shadow: none; padding: 6px 12px; }
-button:hover, button:focus { background: #6d4286; border-color: #ffbe5c; }
-switch { border-radius: 0; background: #0a0a20; border: 2px solid #6d4286; }
-switch:checked { background: #ffbe5c; }
-switch:focus { border-color: #ffe6a0; }
-switch slider { border-radius: 0; background: #f4ebde; border: none; min-width: 24px; min-height: 20px; }";
 
 type Cfg = Rc<RefCell<Config>>;
 fn autostart_file() -> PathBuf { glib::user_config_dir().join("autostart/pixel-desktop.desktop") }
@@ -58,17 +45,15 @@ fn toggle(card: &gtk::Box, text: &str, on: bool, f: impl Fn(bool) + 'static) {
 }
 
 pub fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
-    let css = gtk::CssProvider::new();
-    if let Err(e) = css.load_from_data(CSS.as_bytes()) { eprintln!("css: {e}") }
-    if let Some(s) = gdk::Screen::default() { gtk::StyleContext::add_provider_for_screen(&s, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION) }
     let cfg: Cfg = Rc::new(RefCell::new(config::load()));
     let set = |change: fn(&mut Config, bool)| { let c = cfg.clone(); move |v| { let mut c = c.borrow_mut(); change(&mut c, v); config::save(&c) } };
     let now = cfg.borrow().clone();
 
     let win = gtk::ApplicationWindow::new(app);
+    ui::style(&win);
     win.set_title("Pixel Desktop");
     win.set_icon_name(Some("pixel-desktop"));
-    win.set_default_size(560, 500);
+    win.set_default_size(560, 560);
     let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
     page.set_border_width(20);
 
@@ -92,28 +77,54 @@ pub fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     toggle(&c, "Pauza na baterii", now.pause_on_battery, set(|c, v| c.pause_on_battery = v));
     toggle(&c, "Pauza pod zmaksymalizowanym oknem", now.pause_when_covered, set(|c, v| c.pause_when_covered = v));
     let files = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    let label = |v: &str| if v.is_empty() { "Nocne jezioro".to_string() } else { PathBuf::from(v).file_name().unwrap_or_default().to_string_lossy().into_owned() };
-    let pick = gtk::Button::with_label(&label(&now.video));
-    if let Some(l) = pick.child().and_then(|c| c.downcast::<gtk::Label>().ok()) { l.set_ellipsize(gtk::pango::EllipsizeMode::Middle); l.set_max_width_chars(22) }
-    pick.set_tooltip_text(Some("Wybierz plik wideo"));
+    let label = |v: &str| if v.is_empty() { "Nocne jezioro".to_string() } else { PathBuf::from(v).file_stem().unwrap_or_default().to_string_lossy().into_owned() };
+    let name = gtk::Label::new(Some(&label(&now.video)));
+    name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    name.set_max_width_chars(18);
+    let pick = gtk::Button::with_label("Wgraj GIF lub wideo");
     let default = gtk::Button::with_label("Domyślna");
+    files.pack_start(&name, true, true, 8);
     files.add(&pick);
     files.add(&default);
     row(&c, "Scena", &files);
-    pick.connect_clicked(glib::clone!(@weak win, @strong cfg => move |b| {
-        let d = gtk::FileChooserNative::new(Some("Wybierz wideo na tapetę"), Some(&win), gtk::FileChooserAction::Open, Some("Wybierz"), Some("Anuluj"));
+    let use_video = { let (cfg, name) = (cfg.clone(), name.clone()); move |v: &str| {
+        let mut c = cfg.borrow_mut();
+        c.video = v.into();
+        config::save(&c);
+        name.set_text(&label(v));
+    } };
+    let u = use_video.clone();
+    pick.connect_clicked(glib::clone!(@weak win, @weak name, @strong cfg => move |b| {
+        let d = gtk::FileChooserNative::new(Some("Wybierz GIF lub wideo na tapetę"), Some(&win), gtk::FileChooserAction::Open, Some("Wybierz"), Some("Anuluj"));
         let f = gtk::FileFilter::new();
-        f.set_name(Some("Wideo i GIF"));
-        f.add_mime_type("video/*");
+        f.set_name(Some("GIF i wideo"));
         f.add_mime_type("image/gif");
+        f.add_mime_type("video/*");
         d.add_filter(f);
-        if d.run() == gtk::ResponseType::Accept {
-            if let Some(p) = d.filename() { let mut c = cfg.borrow_mut(); c.video = p.to_string_lossy().into(); config::save(&c); b.set_label(&label(&c.video)) }
-        }
+        if d.run() != gtk::ResponseType::Accept { return }
+        let Some(p) = d.filename() else { return };
+        if !scene::is_gif(&p) { return u(&p.to_string_lossy()) }
+        name.set_text("Przetwarzam...");
+        b.set_sensitive(false);
+        let (u, b, cfg) = (u.clone(), b.clone(), cfg.clone());
+        scene::import(p, move |r| {
+            b.set_sensitive(true);
+            match r {
+                Ok(v) => u(&v.to_string_lossy()),
+                Err(e) => { name.set_text(&label(&cfg.borrow().video)); items::notify("Nie udało się wgrać GIF-a", &e) }
+            }
+        });
     }));
-    default.connect_clicked(glib::clone!(@strong cfg, @weak pick => move |_| { let mut c = cfg.borrow_mut(); c.video.clear(); config::save(&c); pick.set_label("Nocne jezioro") }));
+    default.connect_clicked(move |_| use_video(""));
 
     let c = section(&page, "PROGRAM");
+    let k = cfg.clone();
+    let size = ui::choice(&["Małe", "Średnie", "Duże"], (now.scale - 3).clamp(0, 2) as usize, move |i| {
+        let mut c = k.borrow_mut();
+        c.scale = i as i32 + 3;
+        config::save(&c);
+    });
+    row(&c, "Rozmiar ikon", &size);
     toggle(&c, "Uruchamiaj po zalogowaniu", autostart_file().exists(), set_autostart);
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let (run, quit) = (gtk::Button::with_label("Włącz"), gtk::Button::with_label("Wyłącz"));
@@ -139,26 +150,14 @@ pub fn activate(app: &gtk::Application) {
     match app.windows().first() { Some(w) => w.present(), None => build(app).show_all() }
 }
 
-/// Draws the window's content off-screen, for documentation.
 pub fn render(out: String) {
     let app = gtk::Application::new(Some("local.pixeldesktop.preview"), gio::ApplicationFlags::NON_UNIQUE);
     app.connect_activate(move |app| {
         let w = build(app);
-        let Some(scroll) = w.child().and_then(|c| c.downcast::<gtk::ScrolledWindow>().ok()) else { return };
-        let Some(port) = scroll.child().and_then(|c| c.downcast::<gtk::Viewport>().ok()) else { return };
-        let Some(page) = port.child() else { return };
-        port.remove(&page);
-        w.remove(&scroll);
-        let off = gtk::OffscreenWindow::new();
-        off.set_default_size(560, -1);
-        off.add(&page);
-        off.show_all();
-        let (a, out) = (app.clone(), out.clone());
-        glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
-            if let Some(p) = off.pixbuf() { if let Err(e) = p.savev(&out, "png", &[]) { eprintln!("{e}") } }
-            a.quit();
-        });
-        app.add_window(&w);
+        let page = w.child().and_then(|c| c.downcast::<gtk::ScrolledWindow>().ok()).and_then(|s| s.child())
+            .and_then(|c| c.downcast::<gtk::Viewport>().ok()).and_then(|v| { let p = v.child()?; v.remove(&p); Some(p) });
+        if let Some(p) = page { ui::snapshot(&p, 560, -1, &out) }
+        app.quit();
     });
     app.run_with_args::<&str>(&[]);
 }

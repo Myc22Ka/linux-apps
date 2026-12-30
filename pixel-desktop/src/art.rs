@@ -1,5 +1,5 @@
 //! 16x16 pixel art: hand-drawn icons and conversion of themed icons.
-use gtk::{cairo, gdk_pixbuf::InterpType, gio, prelude::*, IconLookupFlags, IconTheme};
+use gtk::{cairo, gdk, gdk_pixbuf::{InterpType, Pixbuf}, gio, prelude::*, IconLookupFlags, IconTheme};
 use std::collections::HashMap;
 pub const N: i32 = 16;
 
@@ -42,6 +42,17 @@ pub fn draw(rows: &[&str; 16]) -> cairo::ImageSurface {
         }
     }
     s
+}
+
+/// Enlarged without smoothing.
+pub fn pixbuf(s: &cairo::ImageSurface, scale: i32) -> Option<Pixbuf> {
+    let big = cairo::ImageSurface::create(cairo::Format::ARgb32, N * scale, N * scale).ok()?;
+    let c = cairo::Context::new(&big).ok()?;
+    c.scale(scale.into(), scale.into());
+    c.set_source_surface(s, 0., 0.).ok()?;
+    c.source().set_filter(cairo::Filter::Nearest);
+    c.paint().ok()?;
+    gdk::pixbuf_get_from_surface(&big, 0, 0, N * scale, N * scale)
 }
 
 /// Few tones, a slight night tint and a dark outline.

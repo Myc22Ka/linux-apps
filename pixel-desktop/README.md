@@ -9,8 +9,9 @@ Pixel-artowe ikony pulpitu i animowana tapeta dla **XFCE na X11**. Napisane w Ru
 - upuszczanie plików na pulpit, na foldery i na kosz (Ctrl kopiuje, Shift przenosi),
 - zaznaczanie wielu ikon ramką lub z Ctrl, wspólne przesuwanie i menu dla całej grupy,
 - usuwanie do kosza z menu ikony,
-- folder **System** z ustawieniami i narzędziami systemowymi,
-- tapeta wideo odtwarzana przez mpv, z pauzą na baterii i pod zmaksymalizowanym oknem.
+- folder **System** z ustawieniami i narzędziami systemowymi: siatka lub lista, wyszukiwanie, przeciąganie skrótów na pulpit,
+- własna tapeta z GIF-a lub wideo; GIF jest raz zamieniany na H.264, żeby mniej obciążać procesor,
+- tapeta odtwarzana przez mpv, z pauzą na baterii i pod zmaksymalizowanym oknem.
 
 ## Użycie
 

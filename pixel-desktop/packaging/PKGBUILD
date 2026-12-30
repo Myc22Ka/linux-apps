@@ -1,12 +1,12 @@
 # Build from a checkout: cd pixel-desktop/packaging && makepkg -si
 pkgname=pixel-desktop
-pkgver=0.3.1
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='Pixel-art desktop icons and animated wallpaper for XFCE (X11)'
 arch=('x86_64')
 license=('MIT')
-depends=('gtk3' 'mpv' 'xfdesktop' 'xfconf' 'hicolor-icon-theme')
-optdepends=('terminus-font: pixel labels' 'ffmpeg: stills for your own videos' 'libnotify: error messages')
+depends=('gtk3' 'mpv' 'ffmpeg' 'xfdesktop' 'xfconf' 'hicolor-icon-theme')
+optdepends=('terminus-font: pixel labels' 'libnotify: error messages')
 makedepends=('cargo')
 options=('!debug' '!lto')
 _src="$startdir/.."

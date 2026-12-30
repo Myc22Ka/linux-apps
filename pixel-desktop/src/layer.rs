@@ -1,5 +1,5 @@
 //! Transparent window with the icons, stacked just above xfdesktop.
-use crate::{art, config::{self, Config, Positions}, files::{self, Op}, items::{self, IconCache, Item, Kind}, wallpaper::{self, Wallpaper}};
+use crate::{art, config::{self, Config, Positions}, files::{self, Op}, folder, items::{self, IconCache, Item, Kind}, wallpaper::{self, Wallpaper}};
 use gtk::{cairo, gdk, gio, glib::{self, Propagation}, pango, prelude::*};
 use std::{cell::RefCell, collections::{BTreeSet, HashSet}, path::PathBuf, rc::Rc, time::Duration};
 
@@ -39,26 +39,6 @@ impl Grid {
     }
 }
 
-struct Folder { items: Vec<Item>, sel: Option<usize>, page: usize, cols: i32, rows: i32, rect: Rect }
-impl Folder {
-    fn new(items: Vec<Item>, g: &Grid, w: i32, h: i32) -> Self {
-        let n = items.len() as i32;
-        let cols = ((w - 120) / g.cw).clamp(1, 8).min(n.max(1));
-        let rows = ((h - 150) / g.ch).clamp(1, 5).min((n + cols - 1) / cols).max(1);
-        let (pw, ph) = (cols * g.cw + 32, rows * g.ch + 88);
-        let mut f = Folder { items, sel: None, page: 0, cols, rows, rect: ((w - pw) / 2 / 4 * 4, (h - ph) / 2 / 4 * 4, pw, ph) };
-        for (i, it) in f.items.iter_mut().enumerate() {
-            let k = i as i32 % (cols * rows);
-            (it.x, it.y) = (f.rect.0 + 16 + k % cols * g.cw, f.rect.1 + 48 + k / cols * g.ch);
-        }
-        f
-    }
-    fn per_page(&self) -> usize { (self.cols * self.rows) as usize }
-    fn pages(&self) -> usize { self.items.len().div_ceil(self.per_page()).max(1) }
-    fn range(&self) -> std::ops::Range<usize> { let s = self.page * self.per_page(); s..(s + self.per_page()).min(self.items.len()) }
-    fn turn(&mut self, d: i32) { self.page = (self.page as i32 + d).clamp(0, self.pages() as i32 - 1) as usize; self.sel = None }
-}
-
 struct Drag { i: usize, start: (i32, i32), moved: bool }
 /// Rubber band; `keep` is what was selected before it started (with Ctrl).
 struct Band { from: (i32, i32), to: (i32, i32), keep: BTreeSet<usize> }
@@ -70,7 +50,7 @@ impl Band {
 }
 /// What the window has to do after an input event.
 #[derive(Default)]
-struct Todo { redraw: Vec<Rect>, all: bool, launch: Option<(Kind, String)>, menu: bool, native: Option<&'static str>, save: bool }
+struct Todo { redraw: Vec<Rect>, launch: Option<(Kind, String)>, menu: bool, native: Option<&'static str>, save: bool }
 
 pub struct State {
     cfg: Config,
@@ -82,7 +62,6 @@ pub struct State {
     sel: BTreeSet<usize>,
     drag: Option<Drag>,
     band: Option<Band>,
-    folder: Option<Folder>,
     /// Icon under files dragged from another program.
     target: Option<usize>,
 }
@@ -94,18 +73,14 @@ fn hit(items: &[Item], g: &Grid, x: i32, y: i32) -> Option<usize> {
 impl State {
     pub fn new(cfg: Config, w: i32, h: i32) -> Self {
         let grid = Grid::new(&cfg, w, h);
-        State { cfg, w, h, grid, items: vec![], cache: IconCache::default(), sel: BTreeSet::new(), drag: None, band: None, folder: None, target: None }
+        State { cfg, w, h, grid, items: vec![], cache: IconCache::default(), sel: BTreeSet::new(), drag: None, band: None, target: None }
     }
     pub fn reload(&mut self) {
         self.grid = Grid::new(&self.cfg, self.w, self.h);
         self.items = items::desktop(&mut self.cache);
         self.grid.arrange(&mut self.items, &config::load_positions());
         self.sel.clear();
-        (self.drag, self.band, self.folder, self.target) = (None, None, None, None);
-    }
-    pub fn open_system(&mut self) {
-        let apps = items::system_apps(&mut self.cache);
-        self.folder = Some(Folder::new(apps, &self.grid, self.w, self.h));
+        (self.drag, self.band, self.target) = (None, None, None);
     }
     fn cell_rect(&self, it: &Item) -> Rect { (it.x - 4, it.y - 4, self.grid.cw + 8, self.grid.ch + 8) }
     fn positions(&self) -> Positions {
@@ -116,27 +91,10 @@ impl State {
 
     fn press(&mut self, x: i32, y: i32, button: u32, double: bool, ctrl: bool) -> Todo {
         let mut t = Todo::default();
-        if let Some(f) = &mut self.folder {
-            let r = f.rect;
-            t.all = true;
-            if x < r.0 || y < r.1 || x >= r.0 + r.2 || y >= r.1 + r.3 { self.folder = None; return t }
-            if y >= r.1 + r.3 - 40 { if !double { f.turn(if x < r.0 + r.2 / 2 { -1 } else { 1 }) } return t }
-            let range = f.range();
-            f.sel = hit(&f.items[range.clone()], &self.grid, x, y).map(|i| i + range.start);
-            if let (Some(i), true, 1) = (f.sel, double, button) {
-                t.launch = Some((f.items[i].kind.clone(), f.items[i].name.clone()));
-                self.folder = None;
-            }
-            return t;
-        }
         let it = hit(&self.items, &self.grid, x, y);
         if double {
             (self.drag, self.band) = (None, None);
-            match it.filter(|_| button == 1).map(|i| &self.items[i]) {
-                Some(i) if matches!(i.kind, Kind::System) => { self.open_system(); t.all = true }
-                Some(i) => t.launch = Some((i.kind.clone(), i.name.clone())),
-                None => {}
-            }
+            t.launch = it.filter(|_| button == 1).map(|i| (self.items[i].kind.clone(), self.items[i].name.clone()));
             return t;
         }
         let before = self.sel.clone();
@@ -223,7 +181,7 @@ impl State {
 
     /// Highlights a folder or the trash below dragged files.
     fn drag_over(&mut self, at: Option<(i32, i32)>) -> Todo {
-        let mut t = Todo { all: at.is_some() && self.folder.take().is_some(), ..Todo::default() };
+        let mut t = Todo::default();
         let new = at.and_then(|(x, y)| hit(&self.items, &self.grid, x, y)).filter(|&i| drop_dir(&self.items[i].kind).is_some() || self.items[i].key == "@trash");
         if new != self.target { t.redraw = self.target.into_iter().chain(new).map(|i| self.cell_rect(&self.items[i])).collect() }
         self.target = new;
@@ -260,24 +218,6 @@ impl State {
             for (x, y, w, h) in [(x, y, w, 2.), (x, y + h - 2., w, 2.), (x, y, 2., h), (x + w - 2., y, 2., h)] { c.rectangle(x, y, w, h) }
             c.fill()?;
         }
-        let Some(f) = &mut self.folder else { return Ok(()) };
-        let (x, y, w, h) = (f.rect.0 as f64, f.rect.1 as f64, f.rect.2 as f64, f.rect.3 as f64);
-        // stepped "pixel" corners
-        for (inset, rgb, a) in [(0., [0.74, 0.58, 0.82], 1.), (4., [0.09, 0.07, 0.20], 0.96)] {
-            c.set_source_rgba(rgb[0], rgb[1], rgb[2], a);
-            c.set_operator(cairo::Operator::Source);
-            c.rectangle(x + inset + 4., y + inset, w - 2. * inset - 8., h - 2. * inset);
-            c.rectangle(x + inset, y + inset + 4., w - 2. * inset, h - 2. * inset - 8.);
-            c.fill()?;
-        }
-        c.set_operator(cairo::Operator::Over);
-        let title = f.sel.map_or("System", |i| f.items[i].name.as_str());
-        text(c, title, x + 16., y + 14., f.rect.2 - 32, FONT + 4, AMBER)?;
-        if f.pages() > 1 {
-            let s = format!("{}  {} / {}  {}", if f.page > 0 { "<" } else { " " }, f.page + 1, f.pages(), if f.page + 1 < f.pages() { ">" } else { " " });
-            text(c, &s, x + 16., y + h - 32., f.rect.2 - 32, FONT, LIGHT)?;
-        }
-        for i in f.range() { paint_item(c, &mut f.items[i], f.sel == Some(i), &self.grid, &self.cfg, clip)? }
         Ok(())
     }
 }
@@ -297,13 +237,6 @@ fn layout(c: &cairo::Context, s: &str, width: i32, px: i32) -> pango::Layout {
     l.set_text(s);
     l
 }
-fn text(c: &cairo::Context, s: &str, x: f64, y: f64, w: i32, px: i32, rgb: [f64; 3]) -> Result<(), cairo::Error> {
-    c.set_source_rgb(rgb[0], rgb[1], rgb[2]);
-    c.move_to(x, y);
-    pangocairo::functions::show_layout(c, &layout(c, s, w, px));
-    c.status()
-}
-
 fn paint_item(c: &cairo::Context, it: &mut Item, on: bool, g: &Grid, cfg: &Config, clip: (f64, f64, f64, f64)) -> Result<(), cairo::Error> {
     let (x, y) = (it.x as f64, it.y as f64);
     if x > clip.2 || y > clip.3 || x + (g.cw as f64) < clip.0 || y + (g.ch as f64) < clip.1 { return Ok(()) }
@@ -348,7 +281,14 @@ fn place(win: &gtk::Window, st: &Shared) {
     win.resize(g.width(), g.height());
 }
 
-fn popup(win: &gtk::Window, chosen: Vec<(Kind, String)>) {
+fn open(win: &gtk::Window, st: &Shared, kind: &Kind, name: &str) {
+    match (kind, win.application()) {
+        (Kind::System, Some(app)) => { let s = &mut *st.borrow_mut(); folder::open(&app, || items::system_apps(&mut s.cache), s.cfg.scale) }
+        _ => items::launch(kind, name),
+    }
+}
+
+fn popup(win: &gtk::Window, st: &Shared, chosen: Vec<(Kind, String)>) {
     let m = gtk::Menu::new();
     m.set_attach_widget(Some(win));
     let add = |label: &str, n: usize, f: Box<dyn Fn()>| {
@@ -358,8 +298,8 @@ fn popup(win: &gtk::Window, chosen: Vec<(Kind, String)>) {
     };
     let desk = items::desktop_dir();
     let files: Vec<PathBuf> = chosen.iter().filter_map(|(k, _)| match k { Kind::File(p) if p.starts_with(&desk) => Some(p.clone()), _ => None }).collect();
-    let open: Vec<_> = chosen.into_iter().filter(|(k, _)| !matches!(k, Kind::System)).collect();
-    if !open.is_empty() { add("Otwórz", open.len(), Box::new(move || for (k, n) in &open { items::launch(k, n) })) }
+    let (w, st) = (win.clone(), st.clone());
+    add("Otwórz", chosen.len(), Box::new(move || for (k, n) in &chosen { open(&w, &st, k, n) }));
     if !files.is_empty() {
         let shortcuts = files.iter().all(|p| p.extension().is_some_and(|e| e == "desktop"));
         let label = match (shortcuts, files.len()) { (true, 1) => "Usuń skrót (do kosza)", (true, _) => "Usuń skróty (do kosza)", _ => "Przenieś do kosza" };
@@ -376,11 +316,10 @@ fn open_settings() {
 }
 
 fn apply(win: &gtk::Window, st: &Shared, t: Todo) {
-    if t.all { win.queue_draw() }
     for r in t.redraw { win.queue_draw_area(r.0, r.1, r.2, r.3) }
     if t.save { config::save_positions(&st.borrow().positions()) }
-    if let Some((k, n)) = t.launch { items::launch(&k, &n) }
-    if t.menu { let v = { let s = st.borrow(); s.sel.iter().map(|&i| (s.items[i].kind.clone(), s.items[i].name.clone())).collect() }; popup(win, v) }
+    if let Some((k, n)) = t.launch { open(win, st, &k, &n) }
+    if t.menu { let v = { let s = st.borrow(); s.sel.iter().map(|&i| (s.items[i].kind.clone(), s.items[i].name.clone())).collect() }; popup(win, st, v) }
     if let Some(cmd) = t.native {
         if let Some(d) = gdk::Display::default() { if let Some(s) = d.default_seat() { s.ungrab() } d.flush() }
         let _ = glib::spawn_command_line_async(cmd);
@@ -460,7 +399,7 @@ pub fn activate(app: &gtk::Application) {
     st.borrow_mut().reload();
 
     use gdk::EventMask as E;
-    win.add_events(E::BUTTON_PRESS_MASK | E::BUTTON_RELEASE_MASK | E::BUTTON1_MOTION_MASK | E::SCROLL_MASK);
+    win.add_events(E::BUTTON_PRESS_MASK | E::BUTTON_RELEASE_MASK | E::BUTTON1_MOTION_MASK);
     let s = st.clone();
     win.connect_draw(move |_, c| { if let Err(e) = s.borrow_mut().paint(c) { eprintln!("paint: {e}") } Propagation::Stop });
     let s = st.clone();
@@ -480,15 +419,6 @@ pub fn activate(app: &gtk::Application) {
     });
     let s = st.clone();
     win.connect_button_release_event(move |w, e| { let t = s.borrow_mut().release(e.state().contains(gdk::ModifierType::CONTROL_MASK)); apply(w, &s, t); Propagation::Stop });
-    let s = st.clone();
-    win.connect_scroll_event(move |w, e| {
-        if let Some(f) = &mut s.borrow_mut().folder {
-            f.turn(match e.direction() { gdk::ScrollDirection::Up => -1, gdk::ScrollDirection::Down => 1, _ => 0 });
-            w.queue_draw();
-        }
-        Propagation::Stop
-    });
-
     accept_drops(&win, &st);
 
     let paper = Rc::new(RefCell::new(Wallpaper::new().map_err(|e| eprintln!("wallpaper: {e}")).ok()));
@@ -525,6 +455,9 @@ pub fn activate(app: &gtk::Application) {
     }
     if let Some(s) = GtkWindowExt::screen(&win) { let r = reload.clone(); s.connect_monitors_changed(move |_| r()); }
 
+    let system = gio::SimpleAction::new("system", None);
+    system.connect_activate(glib::clone!(@weak win, @strong st => move |_, _| open(&win, &st, &Kind::System, "System")));
+    app.add_action(&system);
     let quit = gio::SimpleAction::new("quit", None);
     let stop = { let (a, p, s) = (app.clone(), paper, st); move || {
         if let Some(p) = p.borrow_mut().as_mut() { p.stop() }
@@ -539,13 +472,12 @@ pub fn activate(app: &gtk::Application) {
     tick();
 }
 
-/// Off-screen preview over the bundled still: desktop, or the open System folder.
-pub fn render(out: &str, folder: bool, band: bool) -> Result<(), Box<dyn std::error::Error>> {
+/// Off-screen preview over the bundled still.
+pub fn render(out: &str, band: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut f = std::fs::File::open(config::asset("night-lake.png"))?;
     let bg = cairo::ImageSurface::create_from_png(&mut f)?;
     let mut st = State::new(config::load(), bg.width(), bg.height() - 36);
     st.reload();
-    if folder { st.open_system() }
     if band { let y = MY + st.grid.ch * 3 - 30; st.press(260, 6, 1, false, false); st.motion(60, y); }
     let top = cairo::ImageSurface::create(cairo::Format::ARgb32, bg.width(), bg.height())?;
     st.paint(&cairo::Context::new(&top)?)?;
@@ -581,7 +513,7 @@ pub fn bench() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("drag_step_ms {:.4}", t.elapsed().as_secs_f64() * 1e3 / 1000.);
     let t = std::time::Instant::now();
-    st.open_system();
+    items::system_apps(&mut st.cache);
     println!("open_system_ms {:.1}", t.elapsed().as_secs_f64() * 1e3);
     Ok(())
 }
@@ -690,19 +622,5 @@ mod tests {
         assert!(s.press(900, 900, 1, true, false).launch.is_none());
         assert_eq!(s.press(900, 900, 3, false, false).native, Some("xfdesktop --menu"));
     }
-    #[test]
-    fn folder_pages_launch_and_close() {
-        let mut s = state(&["a"]);
-        let apps = (0..50).map(|i| Item::new(&i.to_string(), "app", art::draw(&art::DISK), Kind::Uri(i.to_string()))).collect();
-        s.folder = Some(Folder::new(apps, &s.grid, 1920, 1044));
-        let r = s.folder.as_ref().unwrap().rect;
-        assert_eq!(s.folder.as_ref().unwrap().pages(), 2);
-        s.press(r.0 + r.2 - 20, r.1 + r.3 - 10, 1, false, false);
-        assert_eq!(s.folder.as_ref().unwrap().range(), 40..50);
-        let t = s.press(r.0 + 60, r.1 + 90, 1, true, false);
-        assert!(matches!(t.launch, Some((Kind::Uri(u), _)) if u == "40") && s.folder.is_none());
-        s.folder = Some(Folder::new(vec![], &s.grid, 1920, 1044));
-        s.press(2, 2, 1, false, false);
-        assert!(s.folder.is_none());
-    }
+
 }

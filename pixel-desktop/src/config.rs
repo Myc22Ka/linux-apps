@@ -11,7 +11,7 @@ pub struct Config {
     pub video: String,
     pub pause_on_battery: bool,
     pub pause_when_covered: bool,
-    /// Screen pixels per art pixel; only editable in the file.
+    /// Screen pixels per art pixel.
     pub scale: i32,
     /// XFCE's own icon style, restored on quit.
     pub xfce_icon_style: i32,
@@ -47,6 +47,9 @@ pub fn load_positions() -> Positions {
         .unwrap_or_default()
 }
 pub fn save_positions(p: &Positions) { if let Err(e) = write(&dir().join("positions.json"), p) { eprintln!("positions: {e}") } }
+
+pub fn read_state<T: DeserializeOwned + Default>(file: &str) -> T { read(&dir().join(file)).unwrap_or_default() }
+pub fn save_state<T: Serialize>(file: &str, v: &T) { if let Err(e) = write(&dir().join(file), v) { eprintln!("{file}: {e}") } }
 
 /// Bundled asset: next to the binary's prefix, in the source tree, or in the system directory.
 pub fn asset(name: &str) -> PathBuf {
