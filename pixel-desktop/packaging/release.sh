@@ -4,7 +4,8 @@ set -eu
 root=$(git rev-parse --show-toplevel); out="$root/dist"; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$out" "$tmp/pkg"
 git -C "$root" archive HEAD | tar -x -C "$tmp"
-export CARGO_TARGET_DIR=; unset CARGO_TARGET_DIR
+mkdir -p "$out/target" && ln -s "$out/target" "$tmp/pixel-desktop/target" # reuse compiled dependencies
+unset CARGO_TARGET_DIR
 (cd "$tmp/pixel-desktop/packaging" && PKGDEST="$tmp" makepkg -f --noconfirm)
 f=$(basename "$tmp"/pixel-desktop-[0-9]*.pkg.tar.zst)
 cd "$tmp/pkg" && bsdtar -xpf "$tmp/$f" && rm -f .BUILDINFO .MTREE

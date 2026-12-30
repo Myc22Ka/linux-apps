@@ -1,7 +1,7 @@
 //! Transparent window with the icons, stacked just above xfdesktop.
-use crate::{art, config::{self, Config, Positions}, items::{self, IconCache, Item, Kind}, wallpaper::{self, Wallpaper}};
+use crate::{art, config::{self, Config, Positions}, files::{self, Op}, items::{self, IconCache, Item, Kind}, wallpaper::{self, Wallpaper}};
 use gtk::{cairo, gdk, gio, glib::{self, Propagation}, pango, prelude::*};
-use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashSet, path::PathBuf, rc::Rc, time::Duration};
 
 const MX: i32 = 8;
 const MY: i32 = 16;
@@ -73,6 +73,8 @@ pub struct State {
     sel: Option<usize>,
     drag: Option<Drag>,
     folder: Option<Folder>,
+    /// Icon under files dragged from another program.
+    target: Option<usize>,
 }
 
 fn hit(items: &[Item], g: &Grid, x: i32, y: i32) -> Option<usize> {
@@ -82,13 +84,13 @@ fn hit(items: &[Item], g: &Grid, x: i32, y: i32) -> Option<usize> {
 impl State {
     pub fn new(cfg: Config, w: i32, h: i32) -> Self {
         let grid = Grid::new(&cfg, w, h);
-        State { cfg, w, h, grid, items: vec![], cache: IconCache::default(), sel: None, drag: None, folder: None }
+        State { cfg, w, h, grid, items: vec![], cache: IconCache::default(), sel: None, drag: None, folder: None, target: None }
     }
     pub fn reload(&mut self) {
         self.grid = Grid::new(&self.cfg, self.w, self.h);
         self.items = items::desktop(&self.cfg, &mut self.cache);
         self.grid.arrange(&mut self.items, &config::load_positions());
-        (self.sel, self.drag, self.folder) = (None, None, None);
+        (self.sel, self.drag, self.folder, self.target) = (None, None, None, None);
     }
     pub fn open_system(&mut self) {
         let apps = items::system_apps(&mut self.cache);
@@ -164,6 +166,25 @@ impl State {
         t
     }
 
+    /// Highlights a folder or the trash below dragged files.
+    fn drag_over(&mut self, at: Option<(i32, i32)>) -> Todo {
+        let mut t = Todo { all: at.is_some() && self.folder.take().is_some(), ..Todo::default() };
+        let new = at.and_then(|(x, y)| hit(&self.items, &self.grid, x, y)).filter(|&i| drop_dir(&self.items[i].kind).is_some() || self.items[i].key == "@trash");
+        if new != self.target { t.redraw = self.target.into_iter().chain(new).map(|i| self.cell_rect(&self.items[i])).collect() }
+        self.target = new;
+        t
+    }
+    /// Free cells closest to the drop point for the named files.
+    fn reserve(&self, names: &[String], x: i32, y: i32) -> Positions {
+        let (cx, cy) = self.grid.nearest(x - self.grid.cw / 2, y - self.grid.ch / 2);
+        let mut free: Vec<_> = (0..self.grid.cols).flat_map(|c| (0..self.grid.rows).map(move |r| (c, r)))
+            .filter(|c| self.items.iter().all(|i| i.cell != *c)).collect();
+        free.sort_by_key(|&(c, r)| ((c - cx).pow(2) + (r - cy).pow(2), c, r));
+        let mut p = self.positions();
+        p.extend(names.iter().cloned().zip(free));
+        p
+    }
+
     pub fn paint(&mut self, c: &cairo::Context) -> Result<(), cairo::Error> {
         c.set_operator(cairo::Operator::Source);
         c.set_source_rgba(0., 0., 0., 0.);
@@ -172,7 +193,7 @@ impl State {
         let clip = c.clip_extents()?;
         let dragged = self.drag.as_ref().map(|d| d.i);
         for i in (0..self.items.len()).filter(|&i| Some(i) != dragged).chain(dragged) {
-            paint_item(c, &mut self.items[i], self.sel == Some(i), &self.grid, &self.cfg, clip)?;
+            paint_item(c, &mut self.items[i], self.sel == Some(i) || self.target == Some(i), &self.grid, &self.cfg, clip)?;
         }
         let Some(f) = &mut self.folder else { return Ok(()) };
         let (x, y, w, h) = (f.rect.0 as f64, f.rect.1 as f64, f.rect.2 as f64, f.rect.3 as f64);
@@ -195,6 +216,8 @@ impl State {
         Ok(())
     }
 }
+
+fn drop_dir(k: &Kind) -> Option<PathBuf> { match k { Kind::File(p) if p.is_dir() => Some(p.clone()), _ => None } }
 
 fn layout(c: &cairo::Context, s: &str, width: i32, px: i32) -> pango::Layout {
     let l = pangocairo::functions::create_layout(c);
@@ -265,8 +288,14 @@ fn popup(win: &gtk::Window, kind: Kind, name: String) {
     m.set_attach_widget(Some(win));
     let add = |label: &str, f: Box<dyn Fn()>| { let i = gtk::MenuItem::with_label(label); i.connect_activate(move |_| f()); m.append(&i) };
     let is_file = matches!(&kind, Kind::File(p) if p.starts_with(items::desktop_dir()));
-    if !matches!(kind, Kind::System) { add("Otwórz", Box::new(move || items::launch(&kind, &name))) }
-    if is_file { add("Pokaż w folderze", Box::new(|| items::launch(&Kind::File(items::desktop_dir()), "Pulpit"))) }
+    if !matches!(kind, Kind::System) { let k = kind.clone(); add("Otwórz", Box::new(move || items::launch(&k, &name))) }
+    if is_file {
+        let Kind::File(p) = &kind else { unreachable!() };
+        let uri = gio::File::for_path(p).uri().to_string();
+        let label = if p.extension().is_some_and(|e| e == "desktop") { "Usuń skrót (do kosza)" } else { "Przenieś do kosza" };
+        add(label, Box::new(move || files::trash(vec![uri.clone()])));
+        add("Pokaż w folderze", Box::new(|| items::launch(&Kind::File(items::desktop_dir()), "Pulpit")));
+    }
     add("Ustawienia pulpitu", Box::new(open_settings));
     m.show_all();
     m.popup_at_pointer(None);
@@ -285,6 +314,57 @@ fn apply(win: &gtk::Window, st: &Shared, t: Todo) {
         if let Some(d) = gdk::Display::default() { if let Some(s) = d.default_seat() { s.ungrab() } d.flush() }
         let _ = glib::spawn_command_line_async(cmd);
     }
+}
+
+/// Accepts files dragged from file managers and browsers.
+fn accept_drops(win: &gtk::Window, st: &Shared) {
+    use gdk::{DragAction as A, ModifierType as M};
+    let targets = [gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 0)];
+    win.drag_dest_set(gtk::DestDefaults::empty(), &targets, A::COPY | A::MOVE);
+    // Ctrl copies, Shift moves; otherwise move within a disk and copy between disks, as Thunar does
+    let choose = |w: &gtk::Window, ctx: &gdk::DragContext| {
+        let keys = w.window().zip(w.display().default_seat().and_then(|s| s.pointer())).map_or(M::empty(), |(g, p)| g.device_position(&p).3);
+        if !ctx.actions().contains(A::MOVE) || keys.contains(M::CONTROL_MASK) { Op::Copy }
+        else if keys.contains(M::SHIFT_MASK) || !ctx.actions().contains(A::COPY) { Op::Move } else { Op::Auto }
+    };
+    let s = st.clone();
+    win.connect_drag_motion(move |w, ctx, x, y, time| {
+        let ok = ctx.list_targets().iter().any(|t| t.name() == "text/uri-list");
+        let t = s.borrow_mut().drag_over(ok.then_some((x, y)));
+        apply(w, &s, t);
+        let act = match choose(w, ctx) { _ if !ok => A::empty(), Op::Copy => A::COPY, Op::Move => A::MOVE, Op::Auto => ctx.suggested_action() };
+        ctx.drag_status(act, time);
+        ok
+    });
+    let s = st.clone();
+    win.connect_drag_leave(move |w, _, _| { let t = s.borrow_mut().drag_over(None); apply(w, &s, t) });
+    win.connect_drag_drop(|w, ctx, _, _, time| {
+        let Some(t) = ctx.list_targets().into_iter().find(|t| t.name() == "text/uri-list") else { return false };
+        w.drag_get_data(ctx, &t, time);
+        true
+    });
+    let s = st.clone();
+    win.connect_drag_data_received(move |w, ctx, x, y, data, _, time| {
+        let uris: Vec<String> = data.uris().iter().map(|u| u.to_string()).collect();
+        let (dir, bin) = {
+            let mut s = s.borrow_mut();
+            s.drag_over(Some((x, y)));
+            let on = s.target.take().map(|i| &s.items[i]);
+            (on.and_then(|i| drop_dir(&i.kind)), on.is_some_and(|i| i.key == "@trash"))
+        };
+        w.queue_draw();
+        // We do the moving ourselves, so the source must never delete anything.
+        ctx.drag_finish(!uris.is_empty(), false, time);
+        if bin { return files::trash(uris) }
+        let desk = items::desktop_dir();
+        let (jobs, refused) = files::plan(&uris, dir.as_deref().unwrap_or(&desk), choose(w, ctx));
+        if !refused.is_empty() { items::notify("Pixel Desktop", "Na pulpit można upuszczać pliki. Adresy stron nie są obsługiwane.") }
+        if dir.is_none() && !jobs.is_empty() {
+            let names: Vec<_> = jobs.iter().map(|j| j.to.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+            config::save_positions(&s.borrow().reserve(&names, x, y));
+        }
+        files::start(jobs);
+    });
 }
 
 pub fn activate(app: &gtk::Application) {
@@ -337,6 +417,8 @@ pub fn activate(app: &gtk::Application) {
         }
         Propagation::Stop
     });
+
+    accept_drops(&win, &st);
 
     let paper = Rc::new(RefCell::new(Wallpaper::new().map_err(|e| eprintln!("wallpaper: {e}")).ok()));
     let tick = { let (p, s) = (paper.clone(), st.clone()); move || if let Some(p) = p.borrow_mut().as_mut() { let c = s.borrow().cfg.clone(); p.tick(&c) } };
@@ -466,6 +548,25 @@ mod tests {
         s.motion(MX + 50, MY + h + 50);
         s.release();
         assert_eq!((s.items[0].cell, s.items[1].cell), ((0, 1), (2, 1)));
+    }
+    #[test]
+    fn dropped_files_get_free_cells_near_the_pointer() {
+        let s = state(&["a", "b"]);
+        let (x, y) = s.grid.pos((5, 3));
+        let p = s.reserve(&["n1".into(), "n2".into()], x + 60, y + 60);
+        assert_eq!(p["n1"], (5, 3));
+        assert!(p["n2"] != p["n1"] && (p["n2"].0 - 5).abs() + (p["n2"].1 - 3).abs() == 1);
+        let q = s.reserve(&["n".into()], MX + 60, MY + 60); // occupied cell
+        assert!(q["n"] != (0, 0) && q["n"] != (0, 1) && q["a"] == (0, 0));
+    }
+    #[test]
+    fn only_folders_and_trash_take_drops() {
+        let mut s = state(&["a", "@trash", "dir"]);
+        s.items[2].kind = Kind::File("/tmp".into());
+        let at = |s: &State, i: usize| Some((s.items[i].x + 9, s.items[i].y + 9));
+        for (i, want) in [(0, None), (1, Some(1)), (2, Some(2))] { let p = at(&s, i); s.drag_over(p); assert_eq!(s.target, want) }
+        s.drag_over(None);
+        assert_eq!(s.target, None);
     }
     #[test]
     fn double_click_launches_and_empty_space_opens_xfce_menu() {
