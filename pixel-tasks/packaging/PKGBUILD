@@ -1,0 +1,29 @@
+# Build from a checkout: cd pixel-tasks/packaging && makepkg -si
+pkgname=pixel-tasks
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Pixel-art task manager: processes, performance, history, connections, file users'
+arch=('x86_64')
+license=('MIT')
+depends=('gtk3' 'hicolor-icon-theme')
+optdepends=('terminus-font: pixel text' 'polkit: act on processes of other users')
+makedepends=('cargo')
+options=('!debug' '!lto')
+_src="$startdir/.."
+
+build() {
+  cd "$_src"
+  export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
+  cargo build --release --locked
+}
+check() {
+  cd "$_src"
+  cargo test --release --locked
+}
+package() {
+  cd "$_src"
+  install -Dm755 target/release/pixel-tasks -t "$pkgdir/usr/bin"
+  install -Dm644 packaging/pixel-tasks.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 assets/icon.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/pixel-tasks.png"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/pixel-tasks"
+}

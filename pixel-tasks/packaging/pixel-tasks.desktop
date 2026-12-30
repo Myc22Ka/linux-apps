@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Pixel Tasks
+Name[pl]=Menedżer zadań Pixel Tasks
+GenericName=Task Manager
+GenericName[pl]=Menedżer zadań
+Comment=Processes, performance, usage history, connections and file users
+Comment[pl]=Procesy, wydajność, historia zużycia, połączenia i użycie plików
+Exec=pixel-tasks
+Icon=pixel-tasks
+StartupWMClass=pixel-tasks
+Categories=GTK;System;Monitor;
+Keywords=task;process;kill;cpu;memory;port;menedżer;zadania;procesy;

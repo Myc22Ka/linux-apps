@@ -1,0 +1,18 @@
+[package]
+name = "pixel-tasks"
+version = "0.1.0"
+edition = "2021"
+description = "Pixel-art task manager for Linux: processes, performance, history, connections, file users"
+license = "MIT"
+
+[dependencies]
+gtk = { version = "0.18", features = ["v3_24"] }
+pangocairo = "0.18"
+x11rb = "0.13"
+libc = "0.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
