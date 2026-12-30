@@ -407,8 +407,25 @@ mod tests {
     }
     #[test] fn tree_survives_loops() { assert!(rows(&[p(5, 6, "a", 0, 0.), p(6, 5, "b", 0, 0.)], 1, "", &ctx()).is_empty()) }
     /// Random processes come, go, move and change; the shown tree must match and a selected row must stay selected.
-    #[test] fn view_follows_changes() {
+    #[test] fn view() {
         if gtk::init().is_err() { return } // no display
+        end_button_ends_the_selected_process();
+        view_follows_changes();
+    }
+    fn end_button_ends_the_selected_process() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let page = Page::new();
+        page.mode.set(2);
+        page.update(crate::sample::Sampler::default().sample().1);
+        assert!(!page.end.is_sensitive());
+        let it = page.shown.borrow()[&(child.id() as i64)].0.clone();
+        page.view.selection().select_iter(&it);
+        assert!(page.end.is_sensitive());
+        page.end.clicked();
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+    }
+    fn view_follows_changes() {
         let page = Page::new();
         page.ctx.replace(ctx());
         let mut seed = 7u64;
