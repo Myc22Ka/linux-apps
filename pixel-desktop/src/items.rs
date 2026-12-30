@@ -1,5 +1,5 @@
 //! What is shown on the desktop and in the System folder.
-use crate::{art, config::Config};
+use crate::art;
 use gtk::{cairo, gdk, gio, glib, pango, prelude::*};
 use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
@@ -61,12 +61,13 @@ impl IconCache {
     }
 }
 
-pub fn desktop(cfg: &Config, cache: &mut IconCache) -> Vec<Item> {
-    let mut out = vec![];
-    if cfg.home { out.push(Item::new("@home", "Home", art::draw(&art::HOME), Kind::File(glib::home_dir()))) }
-    if cfg.trash { out.push(Item::new("@trash", "Trash", art::draw(&art::TRASH), Kind::Uri("trash:///".into()))) }
-    if cfg.disk { out.push(Item::new("@disk", "File System", art::draw(&art::DISK), Kind::Uri("file:///".into()))) }
-    if cfg.system { out.push(Item::new("@system", "System", art::draw(&art::SYSTEM), Kind::System)) }
+pub fn desktop(cache: &mut IconCache) -> Vec<Item> {
+    let mut out = vec![
+        Item::new("@home", "Home", art::draw(&art::HOME), Kind::File(glib::home_dir())),
+        Item::new("@trash", "Trash", art::draw(&art::TRASH), Kind::Uri("trash:///".into())),
+        Item::new("@disk", "File System", art::draw(&art::DISK), Kind::Uri("file:///".into())),
+        Item::new("@system", "System", art::draw(&art::SYSTEM), Kind::System),
+    ];
     let mut files: Vec<_> = fs::read_dir(desktop_dir()).into_iter().flatten().flatten()
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
         .filter(|(n, _)| !n.starts_with('.') && !n.ends_with('~')).collect();

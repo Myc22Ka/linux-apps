@@ -11,21 +11,16 @@ pub struct Config {
     pub video: String,
     pub pause_on_battery: bool,
     pub pause_when_covered: bool,
-    pub home: bool,
-    pub trash: bool,
-    pub disk: bool,
-    pub system: bool,
-    /// Screen pixels per art pixel.
+    /// Screen pixels per art pixel; only editable in the file.
     pub scale: i32,
-    pub font_px: i32,
     /// XFCE's own icon style, restored on quit.
     pub xfce_icon_style: i32,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { wallpaper: true, video: String::new(), pause_on_battery: true, pause_when_covered: true, home: true,
-            trash: true, disk: true, system: true, scale: 4, font_px: 14, xfce_icon_style: 2 }
+        Config { wallpaper: true, video: String::new(), pause_on_battery: true, pause_when_covered: true, scale: 4,
+            xfce_icon_style: 2 }
     }
 }
 
@@ -43,7 +38,6 @@ fn write<T: Serialize>(p: &Path, v: &T) -> io::Result<()> {
 pub fn load() -> Config {
     let mut c: Config = read(&dir().join("config.json")).unwrap_or_default();
     c.scale = c.scale.clamp(2, 6);
-    c.font_px = c.font_px.clamp(12, 24);
     c
 }
 pub fn save(c: &Config) { if let Err(e) = write(&dir().join("config.json"), c) { eprintln!("config: {e}") } }

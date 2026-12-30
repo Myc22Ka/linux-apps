@@ -1,6 +1,6 @@
 # Build from a checkout: cd pixel-desktop/packaging && makepkg -si
 pkgname=pixel-desktop
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc='Pixel-art desktop icons and animated wallpaper for XFCE (X11)'
 arch=('x86_64')

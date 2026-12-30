@@ -5,6 +5,7 @@ use std::{cell::RefCell, collections::{BTreeSet, HashSet}, path::PathBuf, rc::Rc
 
 const MX: i32 = 8;
 const MY: i32 = 16;
+const FONT: i32 = 14;
 type Rect = (i32, i32, i32, i32);
 const DARK: [f64; 3] = [0.03, 0.04, 0.10];
 const LIGHT: [f64; 3] = [0.96, 0.92, 0.87];
@@ -15,7 +16,7 @@ pub struct Grid { cw: i32, ch: i32, cols: i32, rows: i32, icon: i32 }
 impl Grid {
     fn new(cfg: &Config, w: i32, h: i32) -> Self {
         let icon = art::N * cfg.scale;
-        let (cw, ch) = ((cfg.font_px * 148 / 14).max(icon + 32), icon + 34 + cfg.font_px);
+        let (cw, ch) = (148.max(icon + 32), icon + 34 + FONT);
         Grid { cw, ch, cols: ((w - 2 * MX) / cw).max(1), rows: ((h - MY) / ch).max(1), icon }
     }
     fn pos(&self, c: (i32, i32)) -> (i32, i32) { (MX + c.0 * self.cw, MY + c.1 * self.ch) }
@@ -97,7 +98,7 @@ impl State {
     }
     pub fn reload(&mut self) {
         self.grid = Grid::new(&self.cfg, self.w, self.h);
-        self.items = items::desktop(&self.cfg, &mut self.cache);
+        self.items = items::desktop(&mut self.cache);
         self.grid.arrange(&mut self.items, &config::load_positions());
         self.sel.clear();
         (self.drag, self.band, self.folder, self.target) = (None, None, None, None);
@@ -271,10 +272,10 @@ impl State {
         }
         c.set_operator(cairo::Operator::Over);
         let title = f.sel.map_or("System", |i| f.items[i].name.as_str());
-        text(c, title, x + 16., y + 14., f.rect.2 - 32, self.cfg.font_px + 4, AMBER)?;
+        text(c, title, x + 16., y + 14., f.rect.2 - 32, FONT + 4, AMBER)?;
         if f.pages() > 1 {
             let s = format!("{}  {} / {}  {}", if f.page > 0 { "<" } else { " " }, f.page + 1, f.pages(), if f.page + 1 < f.pages() { ">" } else { " " });
-            text(c, &s, x + 16., y + h - 32., f.rect.2 - 32, self.cfg.font_px, LIGHT)?;
+            text(c, &s, x + 16., y + h - 32., f.rect.2 - 32, FONT, LIGHT)?;
         }
         for i in f.range() { paint_item(c, &mut f.items[i], f.sel == Some(i), &self.grid, &self.cfg, clip)? }
         Ok(())
@@ -326,7 +327,7 @@ fn paint_item(c: &cairo::Context, it: &mut Item, on: bool, g: &Grid, cfg: &Confi
     c.source().set_filter(cairo::Filter::Nearest);
     c.paint()?;
     c.restore()?;
-    let l = it.label.get_or_insert_with(|| layout(c, &it.name, g.cw - 8, cfg.font_px));
+    let l = it.label.get_or_insert_with(|| layout(c, &it.name, g.cw - 8, FONT));
     for (d, rgb) in [(2., DARK), (1., DARK), (0., if on { AMBER } else { LIGHT })] {
         c.set_source_rgb(rgb[0], rgb[1], rgb[2]);
         c.move_to(4. + d, size + 16. + d);
@@ -512,7 +513,7 @@ pub fn activate(app: &gtk::Application) {
         }
     };
     let _ = std::fs::create_dir_all(config::dir());
-    for (dir, only) in [(items::desktop_dir(), None), (config::dir(), Some("config.json")), (config::dir(), Some("reset"))] {
+    for (dir, only) in [(items::desktop_dir(), None), (config::dir(), Some("config.json"))] {
         if let Ok(m) = gio::File::for_path(&dir).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
             let r = reload.clone();
             m.connect_changed(move |_, a, b, _| {

@@ -11,7 +11,6 @@ window { background: #17122f; color: #f4ebde; font-family: 'Terminus','Hack Nerd
 .hint { color: #bdb4d6; font-size: 14px; }
 button { background: #4a3068; color: #f4ebde; border: 2px solid #6d4286; border-radius: 0; box-shadow: none; text-shadow: none; padding: 6px 12px; }
 button:hover, button:focus { background: #6d4286; border-color: #ffbe5c; }
-button:checked { background: #ffbe5c; color: #17122f; }
 switch { border-radius: 0; background: #0a0a20; border: 2px solid #6d4286; }
 switch:checked { background: #ffbe5c; }
 switch:focus { border-color: #ffe6a0; }
@@ -57,20 +56,6 @@ fn toggle(card: &gtk::Box, text: &str, on: bool, f: impl Fn(bool) + 'static) {
     s.connect_active_notify(move |s| f(s.is_active()));
     row(card, text, &s);
 }
-fn choice(card: &gtk::Box, text: &str, options: &[(&str, i32)], now: i32, f: impl Fn(i32) + Clone + 'static) {
-    let b = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    let mut first: Option<gtk::RadioButton> = None;
-    for &(name, v) in options {
-        let r = gtk::RadioButton::with_label(name);
-        if let Some(g) = &first { r.join_group(Some(g)) } else { first = Some(r.clone()) }
-        r.set_mode(false);
-        r.set_active(v == now);
-        let f = f.clone();
-        r.connect_toggled(move |r| if r.is_active() { f(v) });
-        b.add(&r);
-    }
-    row(card, text, &b);
-}
 
 pub fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     let css = gtk::CssProvider::new();
@@ -83,7 +68,7 @@ pub fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     let win = gtk::ApplicationWindow::new(app);
     win.set_title("Pixel Desktop");
     win.set_icon_name(Some("pixel-desktop"));
-    win.set_default_size(560, 720);
+    win.set_default_size(560, 500);
     let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
     page.set_border_width(20);
 
@@ -127,22 +112,6 @@ pub fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
         }
     }));
     default.connect_clicked(glib::clone!(@strong cfg, @weak pick => move |_| { let mut c = cfg.borrow_mut(); c.video.clear(); config::save(&c); pick.set_label("Nocne jezioro") }));
-
-    let c = section(&page, "IKONY");
-    let k = cfg.clone();
-    choice(&c, "Rozmiar ikon", &[("Małe", 3), ("Średnie", 4), ("Duże", 5)], now.scale, move |v| { let mut c = k.borrow_mut(); c.scale = v; config::save(&c) });
-    let k = cfg.clone();
-    choice(&c, "Rozmiar nazw", &[("Małe", 14), ("Średnie", 16), ("Duże", 18)], now.font_px, move |v| { let mut c = k.borrow_mut(); c.font_px = v; config::save(&c) });
-    toggle(&c, "Home", now.home, set(|c, v| c.home = v));
-    toggle(&c, "Trash", now.trash, set(|c, v| c.trash = v));
-    toggle(&c, "File System", now.disk, set(|c, v| c.disk = v));
-    toggle(&c, "Folder System", now.system, set(|c, v| c.system = v));
-    let reset = gtk::Button::with_label("Ułóż od nowa");
-    row(&c, "Pozycje ikon", &reset);
-    reset.connect_clicked(|_| {
-        config::save_positions(&Default::default());
-        let _ = fs::write(config::dir().join("reset"), ""); // pokes the running desktop
-    });
 
     let c = section(&page, "PROGRAM");
     toggle(&c, "Uruchamiaj po zalogowaniu", autostart_file().exists(), set_autostart);
