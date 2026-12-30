@@ -1,6 +1,6 @@
 # Build from a checkout: cd pixel-tasks/packaging && makepkg -si
 pkgname=pixel-tasks
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Pixel-art task manager: processes, performance, history, connections, file users'
 arch=('x86_64')

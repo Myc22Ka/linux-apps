@@ -134,6 +134,17 @@ pub fn glyph(art: &'static [&'static str]) -> gtk::DrawingArea {
     });
     a
 }
+/// The same kind of picture as an image, for table cells.
+pub fn picture(art: &[&str], rgb: u32) -> Option<gdk::gdk_pixbuf::Pixbuf> {
+    let (w, h) = (art[0].len() as i32 * 2, art.len() as i32 * 2);
+    let s = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
+    let c = cairo::Context::new(&s).ok()?;
+    c.set_antialias(cairo::Antialias::None);
+    colour(&c, rgb, 1.);
+    for (y, l) in art.iter().enumerate() { for (x, _) in l.char_indices().filter(|p| p.1 == '#') { c.rectangle(2. * x as f64, 2. * y as f64, 2., 2.) } }
+    c.fill().ok()?;
+    gdk::pixbuf_get_from_surface(&s, 0, 0, w, h)
+}
 /// "■ text" pairs in the two graph colours.
 pub fn legend(a: &str, b: &str) -> String {
     format!("<span foreground='#ffbe5c'>■</span> {}   <span foreground='#bd94d1'>■</span> {}", glib::markup_escape_text(a), glib::markup_escape_text(b))

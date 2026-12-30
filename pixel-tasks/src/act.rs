@@ -22,6 +22,11 @@ pub fn cores(pid: i32) -> Vec<usize> {
     (0..libc::CPU_SETSIZE as usize).filter(|c| unsafe { libc::CPU_ISSET(*c, &set) }).collect()
 }
 
+/// Those still running; a process that ended but was not collected by its parent does not count.
+pub fn alive(ids: &[Id]) -> Vec<Id> {
+    ids.iter().filter(|i| parse_stat(&read(format!("/proc/{}/stat", i.0))).is_some_and(|p| p.0.start == i.1 && p.0.state != 'Z')).copied().collect()
+}
+
 /// The processes and everything they started, children first.
 pub fn with_children(ids: &[Id]) -> Vec<Id> {
     let all: Vec<_> = pids().filter_map(|p| parse_stat(&read(format!("/proc/{p}/stat"))).map(|p| p.0)).collect();
@@ -117,6 +122,19 @@ mod tests {
         assert!(c.try_wait().unwrap().is_none());
         assert!(signal(&[i], libc::SIGTERM).is_empty());
         assert_eq!(c.wait().unwrap().signal(), Some(libc::SIGTERM));
+    }
+    #[test] fn stubborn_process_stays_alive() {
+        let mut c = Command::new("sh").args(["-c", "trap '' TERM; while :; do sleep 0.05; done"]).spawn().unwrap();
+        let i = id(&c);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        signal(&[i], libc::SIGTERM);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let polite = alive(&[i]);
+        signal(&[i], libc::SIGKILL);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let forced = alive(&[i]); // a zombie by now
+        c.wait().unwrap();
+        assert_eq!((polite, forced), (vec![i], vec![]));
     }
     #[test] fn finds_children() {
         let mut c = Command::new("sh").args(["-c", "sleep 30 & wait"]).spawn().unwrap();

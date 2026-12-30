@@ -1,6 +1,6 @@
 [package]
 name = "pixel-tasks"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Pixel-art task manager for Linux: processes, performance, history, connections, file users"
 license = "MIT"

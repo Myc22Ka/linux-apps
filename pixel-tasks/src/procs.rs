@@ -7,6 +7,8 @@ use std::{cell::{Cell, RefCell}, cmp::Ordering, collections::{HashMap, HashSet},
 const LAUNCHERS: &[&str] = &["systemd", "init", "lightdm", "sddm", "gdm", "xfce4-session", "xfce4-panel", "xfdesktop", "xfsettingsd", "xfwm4", "gnome-shell", "gnome-session-binary", "plasmashell", "kwin_x11", "kwin_wayland", "ksmserver", "cinnamon", "mate-panel", "dbus-daemon", "dbus-broker", "pixel-desktop", "containerd-shim", "containerd-shim-runc-v2"];
 /// Ending these ends the session or the system.
 const VITAL: &[&str] = &["systemd", "init", "Xorg", "Xwayland", "lightdm", "sddm", "gdm", "dbus-daemon", "dbus-broker", "xfce4-session", "xfwm4", "gnome-shell", "gnome-session-binary", "kwin_x11", "kwin_wayland", "ksmserver", "NetworkManager", "systemd-logind", "systemd-udevd"];
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "nu"];
+const CROSS: [&str; 7] = ["##...##", "###.###", ".#####.", "..###..", ".#####.", "###.###", "##...##"];
 const SECTIONS: [&str; 3] = ["Aplikacje", "W tle", "System"];
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -121,7 +123,9 @@ pub fn rows(procs: &[Proc], mode: usize, find: &str, c: &Context) -> Vec<Row> {
 const TYPES: [glib::Type; 10] = [glib::Type::I64, glib::Type::STRING, glib::Type::STRING, glib::Type::I32, glib::Type::STRING, glib::Type::F64, glib::Type::U64, glib::Type::F64, glib::Type::F64, glib::Type::STRING];
 type Shown = HashMap<i64, (gtk::TreeIter, Row)>;
 
-pub struct Page { pub root: gtk::Box, pub search: gtk::SearchEntry, view: gtk::TreeView, store: gtk::TreeStore, shown: RefCell<Shown>, procs: RefCell<Vec<Proc>>, ctx: RefCell<Context>, mode: Cell<usize>, note: gtk::Label, end: gtk::Button }
+pub struct Page { pub root: gtk::Box, pub search: gtk::SearchEntry, view: gtk::TreeView, store: gtk::TreeStore, shown: RefCell<Shown>, procs: RefCell<Vec<Proc>>, ctx: RefCell<Context>, mode: Cell<usize>, note: gtk::Label, end: gtk::Button,
+    /// Row under the pointer, and whether the pointer is on its cross; the list then stands still.
+    over: Rc<Cell<i64>>, hold: Cell<bool> }
 
 impl Page {
     pub fn new() -> Rc<Page> {
@@ -156,8 +160,21 @@ impl Page {
                 cell.set_property("cell-background", if top || heat < 1 { None } else { Some(["#2a2050", "#53316a", "#a0503f"][(heat - 1) as usize]) });
                 cell.set_property("weight", if top { 700 } else { 400 });
             })));
+            if i == 4 { col.set_visible(false) } // the app view groups by owner already
             view.append_column(&col);
         }
+        let over = Rc::new(Cell::new(0));
+        let cross = gtk::TreeViewColumn::builder().sizing(gtk::TreeViewColumnSizing::Fixed).fixed_width(44).build();
+        let pic = gtk::CellRendererPixbuf::new();
+        gtk::prelude::CellLayoutExt::pack_start(&cross, &pic, true);
+        let (dim, hot, o) = (ui::picture(&CROSS, 0x6d5a99), ui::picture(&CROSS, ui::CORAL), over.clone());
+        gtk::prelude::TreeViewColumnExt::set_cell_data_func(&cross, &pic, Some(Box::new(move |_, cell, m, it| {
+            let k = m.value(it, 0).get::<i64>().unwrap_or(0);
+            cell.set_property("pixbuf", if (-3..0).contains(&k) { None } else if k == o.get() { hot.clone() } else { dim.clone() });
+        })));
+        view.append_column(&cross);
+        view.set_has_tooltip(true);
+        view.add_events(gdk::EventMask::POINTER_MOTION_MASK | gdk::EventMask::LEAVE_NOTIFY_MASK);
         view.set_expander_column(view.column(0).as_ref());
         for i in 2..10u32 {
             store.set_sort_func(gtk::SortColumn::Index(i), move |m, a, b| {
@@ -184,9 +201,9 @@ impl Page {
         let end = gtk::Button::builder().label("Zakończ").sensitive(false).build();
         end.style_context().add_class("danger");
         let note = ui::label("", "hint");
-        let page = Rc::new(Page { root: root.clone(), search: search.clone(), view: view.clone(), store, shown: Default::default(), procs: Default::default(), ctx: RefCell::new(Context::new()), mode: Cell::new(0), note: note.clone(), end: end.clone() });
+        let page = Rc::new(Page { root: root.clone(), search: search.clone(), view: view.clone(), store, shown: Default::default(), procs: Default::default(), ctx: RefCell::new(Context::new()), mode: Cell::new(0), note: note.clone(), end: end.clone(), over: over.clone(), hold: Cell::new(false) });
         let p = Rc::downgrade(&page);
-        bar.add(&ui::choice(&["Aplikacje", "Drzewo", "Lista"], 0, move |i| if let Some(p) = p.upgrade() { p.mode.set(i); p.clear(); p.fill() }));
+        bar.add(&ui::choice(&["Aplikacje", "Drzewo", "Lista"], 0, move |i| if let Some(p) = p.upgrade() { p.mode.set(i); if let Some(c) = p.view.column(6) { c.set_visible(i != 0) } p.clear(); p.fill() }));
         bar.add(&search);
         bar.pack_end(&end, false, false, 0);
         bar.pack_end(&note, false, false, 8);
@@ -203,6 +220,29 @@ impl Page {
         view.connect_key_press_event(move |_, e| {
             if let (Some(p), gdk::keys::constants::Delete) = (p.upgrade(), e.keyval()) { p.finish(if e.state().contains(gdk::ModifierType::SHIFT_MASK) { libc::SIGKILL } else { libc::SIGTERM }, false); return glib::Propagation::Stop }
             glib::Propagation::Proceed
+        });
+        let (p, x) = (Rc::downgrade(&page), cross.clone());
+        view.connect_motion_notify_event(move |v, e| {
+            if let Some(p) = p.upgrade() {
+                let at = p.row_at(e.position()).filter(|a| a.1 == x).map_or(0, |a| a.0);
+                p.hold.set(at != 0);
+                if p.over.replace(at) != at { v.queue_draw() }
+            }
+            glib::Propagation::Proceed
+        });
+        let p = Rc::downgrade(&page);
+        view.connect_leave_notify_event(move |v, _| { if let Some(p) = p.upgrade() { p.hold.set(false); p.over.set(0); v.queue_draw() } glib::Propagation::Proceed });
+        let p = Rc::downgrade(&page);
+        view.connect_query_tooltip(move |_, _, _, _, t| {
+            let Some(name) = p.upgrade().and_then(|p| p.shown.borrow().get(&p.over.get()).map(|s| s.1.name.clone())) else { return false };
+            t.set_text(Some(&format!("Zakończ: {name}")));
+            true
+        });
+        let (p, x) = (Rc::downgrade(&page), cross.clone());
+        view.connect_button_press_event(move |_, e| {
+            let Some((k, _)) = p.upgrade().filter(|_| e.button() == 1).and_then(|p| p.row_at(e.position())).filter(|a| a.1 == x) else { return glib::Propagation::Proceed };
+            if let (Some(p), gdk::EventType::ButtonPress) = (p.upgrade(), e.event_type()) { p.end_row(k) }
+            glib::Propagation::Stop
         });
         let p = Rc::downgrade(&page);
         view.connect_button_press_event(move |v, e| {
@@ -221,7 +261,24 @@ impl Page {
     pub fn update(&self, procs: Vec<Proc>) {
         { let mut c = self.ctx.borrow_mut(); if c.windows.is_some() { c.windows = windows() } }
         self.procs.replace(procs);
-        self.fill();
+        if !self.hold.get() || !self.view.is_mapped() { self.fill() }
+    }
+    fn row_at(&self, (x, y): (f64, f64)) -> Option<(i64, gtk::TreeViewColumn)> {
+        let (path, col, ..) = self.view.path_at_pos(x as i32, y as i32)?;
+        Some((self.store.value(&self.store.iter(&path?)?, 0).get().ok()?, col?))
+    }
+    /// The cross: ends one process, or an app with all of its processes.
+    fn end_row(self: &Rc<Self>, key: i64) {
+        let ids = self.shown.borrow().get(&key).map(|s| s.1.ids.clone()).unwrap_or_default();
+        if ids.is_empty() { return }
+        end(&self.view, ids.iter().map(|i| (*i, self.name(*i))).collect(), libc::SIGTERM);
+        // show the result at once instead of at the next sample
+        let p = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || if let Some(p) = p.upgrade() {
+            let left = act::alive(&ids);
+            p.procs.borrow_mut().retain(|x| !ids.contains(&x.id()) || left.contains(&x.id()));
+            p.fill();
+        });
     }
     fn clear(&self) { self.shown.borrow_mut().clear(); self.store.clear() }
 
@@ -343,18 +400,34 @@ fn count_text(n: usize) -> String { format!("{n} {}", match (n, n % 10, n % 100)
 fn admin_kill(on: &impl IsA<gtk::Widget>, left: &[i32], sig: i32) {
     if !left.is_empty() { ui::as_admin(on, ["kill".into(), format!("-{sig}"), "--".into()].into_iter().chain(left.iter().map(|p| p.to_string())).collect()) }
 }
-/// Ends processes, asking first when work could be lost: force, many at once, other users, or a vital one.
+/// Why to ask before ending: one of the processes keeps the system up, or a terminal has something running in it.
+fn risk(list: &[(Id, String)]) -> Option<(String, &'static str)> {
+    if let Some((_, v)) = list.iter().find(|l| VITAL.contains(&l.1.as_str()) || l.0 .0 == 1) { return Some((format!("„{v}” utrzymuje działanie systemu"), "Zakończenie go może zamknąć wszystkie okna i wylogować Cię bez zapisania pracy.")) }
+    (list.len() > 1 && list.iter().any(|l| SHELLS.contains(&l.1.as_str()))).then(|| (format!("Zakończyć razem procesy: {}?", list.len()), "To terminal albo skrypt. Wszystko, co w nim działa, też zostanie przerwane."))
+}
+/// Ends processes. Asks first when there is a risk or when forcing; offers force to those that ignore a polite request.
 pub fn end(on: &impl IsA<gtk::Widget>, list: Vec<(Id, String)>, sig: i32) {
-    let ids: Vec<Id> = list.iter().map(|l| l.0).collect();
     let w = on.clone().upcast::<gtk::Widget>();
-    let go = move || admin_kill(&w, &act::signal(&ids, sig), sig);
-    let vital = list.iter().find(|l| VITAL.contains(&l.1.as_str()) || l.0 .0 == 1);
+    let l = list.clone();
+    let go = move || {
+        let ids: Vec<Id> = l.iter().map(|l| l.0).collect();
+        let denied = act::signal(&ids, sig);
+        admin_kill(&w, &denied, sig);
+        if sig != libc::SIGTERM { return }
+        let (w, l) = (w.clone(), l.clone());
+        glib::timeout_add_local_once(std::time::Duration::from_secs(4), move || {
+            let left = act::alive(&ids.iter().filter(|i| !denied.contains(&i.0)).copied().collect::<Vec<_>>());
+            let Some((_, name)) = l.iter().find(|x| left.contains(&x.0)) else { return };
+            let v = w.clone();
+            ui::confirm(&w, &format!("„{name}” nadal działa"), "Program nie zareagował na prośbę o zamknięcie. Wymuszenie zadziała od razu, ale niezapisane dane przepadną.", "Wymuś", move || admin_kill(&v, &act::signal(&left, libc::SIGKILL), libc::SIGKILL));
+        });
+    };
+    if let Some((text, more)) = risk(&list) { return ui::confirm(on, &text, more, "Zakończ mimo to", go) }
+    if sig != libc::SIGKILL { return go() }
     let mut names: Vec<&str> = list.iter().map(|l| l.1.as_str()).collect();
-    names.dedup();
+    names.sort(); names.dedup();
     let names = names.iter().take(6).copied().collect::<Vec<_>>().join(", ") + if names.len() > 6 { "…" } else { "" };
-    if let Some((_, v)) = vital { ui::confirm(on, &format!("„{v}” utrzymuje działanie systemu"), "Zakończenie go może zamknąć wszystkie okna i wylogować Cię bez zapisania pracy.", "Zakończ mimo to", go) }
-    else if sig == libc::SIGKILL || list.len() > 1 { ui::confirm(on, &format!("Zakończyć procesy: {}?", list.len()), &format!("{names}\n\nNiezapisane dane mogą przepaść."), "Zakończ", go) }
-    else { go() }
+    ui::confirm(on, &format!("Wymusić zakończenie procesów: {}?", list.len()), &format!("{names}\n\nNiezapisane dane przepadną."), "Wymuś", go)
 }
 
 fn cores(on: &gtk::TreeView, ids: &[Id]) {
@@ -412,6 +485,7 @@ mod tests {
     #[test] fn view() {
         if gtk::init().is_err() { return } // no display
         end_button_ends_the_selected_process();
+        cross_ends_the_row();
         view_follows_changes();
     }
     fn end_button_ends_the_selected_process() {
@@ -426,6 +500,46 @@ mod tests {
         assert!(page.end.is_sensitive());
         page.end.clicked();
         assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+    }
+    fn cross_ends_the_row() {
+        let mut c = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let page = Page::new();
+        page.mode.set(2);
+        page.update(crate::sample::Sampler::default().sample().1);
+        let key = c.id() as i64;
+        let off = gtk::OffscreenWindow::new();
+        page.root.set_size_request(900, 500);
+        off.add(&page.root);
+        off.show_all();
+        while gtk::events_pending() { gtk::main_iteration(); }
+        // a left click in the middle of a cell, as the mouse would send it
+        let click = |col: i32| {
+            let path = page.store.path(&page.shown.borrow()[&key].0).unwrap();
+            page.view.scroll_to_cell(Some(&path), None::<&gtk::TreeViewColumn>, false, 0., 0.);
+            while gtk::events_pending() { gtk::main_iteration(); }
+            let a = page.view.cell_area(Some(&path), page.view.column(col).as_ref());
+            let mut e = gdk::Event::new(gdk::EventType::ButtonPress);
+            unsafe {
+                use glib::translate::ToGlibPtrMut;
+                let raw: *mut gdk::ffi::GdkEvent = e.to_glib_none_mut().0;
+                let b = &mut *(raw as *mut gdk::ffi::GdkEventButton);
+                (b.x, b.y, b.button) = ((a.x() + a.width() / 2) as f64, (a.y() + a.height() / 2) as f64, 1);
+            }
+            page.view.emit_by_name::<bool>("button-press-event", &[&e])
+        };
+        assert!(page.row_at((5., 5.)).is_some());
+        assert!(click(8), "the cross takes the click");
+        let main = glib::MainLoop::new(None, false);
+        let m = main.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || m.quit());
+        main.run();
+        assert!(!page.shown.borrow().contains_key(&key), "the row goes at once");
+        assert!(c.wait().unwrap().code().is_none());
+    }
+    #[test] fn asks_only_when_risky() {
+        let l = |n: &[&str]| n.iter().enumerate().map(|(i, n)| ((i as i32 + 50, 1), n.to_string())).collect::<Vec<_>>();
+        assert!(risk(&l(&["chrome", "chrome", "cat"])).is_none() && risk(&l(&["zsh"])).is_none());
+        assert!(risk(&l(&["kitty", "zsh", "cargo"])).is_some() && risk(&l(&["xfwm4"])).is_some());
     }
     fn view_follows_changes() {
         let page = Page::new();

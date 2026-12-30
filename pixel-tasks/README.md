@@ -4,7 +4,7 @@ Pikselowy menedżer zadań dla Linuksa (GTK 3, X11 i Wayland), napisany w Ruscie
 
 ![Wydajność](assets/performance.png)
 
-- **Procesy**: według aplikacji, jako drzewo albo lista. Wyszukiwanie, sortowanie, zaznaczanie wielu naraz. Pod prawym przyciskiem: kończenie (także z podrzędnymi), wstrzymywanie, priorytet, rdzenie procesora, folder programu.
+- **Procesy**: według aplikacji, jako drzewo albo lista. Wyszukiwanie, sortowanie, zaznaczanie wielu naraz. Krzyżyk przy wierszu kończy proces albo całą aplikację jednym kliknięciem. Pod prawym przyciskiem: kończenie z podrzędnymi, wymuszanie, wstrzymywanie, priorytet, rdzenie procesora, folder programu.
 - **Wydajność**: procesor i rdzenie, pamięć, dysk, sieć, karta graficzna, temperatury, wentylator, bateria.
 - **Historia**: zużycie z ostatnich 30 dni i programy, które wtedy najbardziej obciążały procesor. Zapis w tle włącza się na tej stronie.
 - **Połączenia**: który program zajmuje port i z czym się łączy.
