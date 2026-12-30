@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Pixel Desktop
+Comment=Pixel-art desktop icons and animated wallpaper
+Comment[pl]=Pikselowe ikony pulpitu i animowana tapeta
+Exec=pixel-desktop settings
+Icon=pixel-desktop
+Categories=GTK;Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Actions=toggle;
+
+[Desktop Action toggle]
+Name=Toggle animation
+Name[pl]=Włącz/wyłącz animację
+Exec=pixel-desktop toggle-wallpaper
